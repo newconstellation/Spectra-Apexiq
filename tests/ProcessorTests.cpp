@@ -143,7 +143,9 @@ TEST_F (ProcessorTest, DefaultsToFourTimesOversamplingAndAMinusOneCeiling)
     ApexiqProcessor p;
     EXPECT_EQ (juce::roundToInt (p.apvts.getRawParameterValue ("os")->load()), 2);
     EXPECT_FLOAT_EQ (p.apvts.getRawParameterValue ("ceiling")->load(), -1.0f);
-    EXPECT_FLOAT_EQ (p.apvts.getRawParameterValue ("in_gain")->load(), 0.0f);
+    // -12..+24 dB range: 0 dB round-trips through 1/3 normalised, which lands
+    // within ~4e-7 dB of zero on some platforms (inaudible).
+    EXPECT_NEAR (p.apvts.getRawParameterValue ("in_gain")->load(), 0.0f, 1.0e-5f);
 }
 
 TEST_F (ProcessorTest, HotInputStaysUnderTheCeilingAtEveryFactor)
