@@ -462,3 +462,37 @@ TEST (LimiterEngine, ColourAtDriveZeroKeepsTheLevelWithOrWithoutAutoGain)
             EXPECT_NEAR (10.0 * std::log10 (pOut / pIn), 0.0, 0.3) << autoGain << " " << (int) tone;
         }
 }
+
+TEST (LimiterEngine, MultibandReductionDoesNotLiftPeaks)
+{
+    // A hot low band pulled down by the multiband must not raise the peaks
+    // (v0.0.2/3 subtracted the bands, which left a bump at each crossover).
+    LimiterEngine e;
+    LimiterEngine::Settings s;
+    s.tone = LimiterEngine::Tone::clean;
+    s.clipOn = false;
+    s.truePeakOn = false;
+    s.guardOn = false;
+    s.depth = 1.0;
+    s.multibandThresholdDb = -6.0;
+    e.setSettings (s);
+    e.prepare (fs, 1);
+    const int n = (int) fs * 2;
+    std::vector<float> l ((size_t) n), r;
+    for (int i = 0; i < n; ++i)
+        l[(size_t) i] = (float) std::clamp (0.9 * std::sin (2.0 * std::numbers::pi * 70.0 * i / fs)
+                                            + 0.2 * std::sin (2.0 * std::numbers::pi * 2500.0 * i / fs), -0.85, 0.85);
+    r = l;
+    const auto inPeak = 0.85;
+    double grSum = 0.0;
+    for (int start = 0; start < n; start += 480)
+    {
+        e.process (l.data() + start, r.data() + start, 480);
+        grSum += e.takeMeters().multiband;
+    }
+    double outPeak = 0.0;
+    for (int i = n / 2; i < n; ++i)
+        outPeak = std::max (outPeak, (double) std::abs (l[(size_t) i]));
+    EXPECT_GT (grSum, 10.0);                        // it is working
+    EXPECT_LT (db (outPeak), db (inPeak) + 0.1);    // and not lifting the peaks
+}
