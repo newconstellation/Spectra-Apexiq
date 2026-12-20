@@ -126,6 +126,7 @@ void ApexiqProcessor::updateFromParameters() noexcept
     E::Settings s;
     s.ceilingDb = value (ids::ceiling);
     s.character = value (ids::character) / 100.0;
+    s.driveDb = value (ids::gain);
 
     s.colourOn = on (ids::colourOn);
     s.tone = static_cast<E::Tone> (juce::jlimit (0, 4, choice (ids::colourTone)));
@@ -234,11 +235,13 @@ void ApexiqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         inputLoudness.process (dryBuffer.getReadPointer (0), stereo ? dryBuffer.getReadPointer (1) : nullptr, n);
 
         float inL = 0.0f, inR = 0.0f;
+        // Delta compares against the driven input: trim times Gain.
+        const auto driveGain = juce::Decibels::decibelsToGain ((float) value (ids::gain));
         float lastGain = 1.0f;
         for (int i = 0; i < n; ++i)
         {
             const auto g = inputGainSmoothed.getNextValue();
-            lastGain = g;
+            lastGain = g * driveGain;
             left[i] *= g;
             inL = juce::jmax (inL, std::abs (left[i]));
             if (stereo)
@@ -292,7 +295,7 @@ void ApexiqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         storeMax (outPeak[1], stereo ? peakOf (right, n) : peakOf (left, n));
 
         const auto m = engine.takeMeters();
-        addHistory (n, juce::jmax (inL, inR), juce::jmax (peakOf (left, n), stereo ? peakOf (right, n) : 0.0f), m);
+        addHistory (n, juce::jmax (inL, inR) * driveGain, juce::jmax (peakOf (left, n), stereo ? peakOf (right, n) : 0.0f), m);
         storeMax (clipMeter, (float) m.clip);
         storeMax (multibandMeter, (float) m.multiband);
         storeMax (truePeakMeter, (float) m.truePeak);

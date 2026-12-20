@@ -36,25 +36,26 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     addSwitch (ids::bypass, { "Bypass" }, 70, { 994, 13 }, true, Switch::Style::bypass);
 
     // Front: Input, Character, Ceiling
-    groups.push_back ({ "Front", { 14, top, 330, 210 } });
-    addKnob (ids::inputGain, "Input", 84, { 22, top + 30 }, R::bipolar);
-    addKnob (ids::character, "Character", 84, { 128, top + 30 }, R::unipolar);
-    addKnob (ids::ceiling, "Ceiling", 84, { 234, top + 30 }, R::unipolar);
+    groups.push_back ({ "Front", { 14, top, 400, 210 } });
+    addKnob (ids::inputGain, "Input trim", 50, { 22, top + 50 }, R::bipolar);
+    addKnob (ids::gain, "Gain", 84, { 104, top + 30 }, R::unipolar);
+    addKnob (ids::character, "Character", 56, { 222, top + 47 }, R::unipolar);
+    addKnob (ids::ceiling, "Ceiling", 56, { 312, top + 47 }, R::unipolar);
 
     // Colour
-    groups.push_back ({ "Colour", { 352, top, 260, 210 }, true });
-    addSwitch (ids::colourOn, { "On" }, 40, { 560, top + 6 }, true, Switch::Style::copper);
-    addSwitch (ids::colourTone, { "Clean", "Tape", "Tube", "Iron", "Clip" }, 48, { 362, top + 34 }, false, Switch::Style::copper);
-    addKnob (ids::colourDrive, "Drive", 50, { 362, top + 70 }, R::copper);
-    addKnob (ids::colourAsym, "Asym", 50, { 442, top + 70 }, R::copperBi);
-    addSwitch (ids::colourAutoGain, { "Auto-gain" }, 80, { 522, top + 100 }, true, Switch::Style::copper);
+    groups.push_back ({ "Colour", { 422, top, 230, 210 }, true });
+    addSwitch (ids::colourOn, { "On" }, 40, { 600, top + 6 }, true, Switch::Style::copper);
+    addSwitch (ids::colourTone, { "Clean", "Tape", "Tube", "Iron", "Clip" }, 44, { 432, top + 34 }, false, Switch::Style::copper);
+    addKnob (ids::colourDrive, "Drive", 50, { 432, top + 66 }, R::copper);
+    addKnob (ids::colourAsym, "Asym", 50, { 522, top + 66 }, R::copperBi);
+    addSwitch (ids::colourAutoGain, { "Auto-gain" }, 80, { 432, top + 178 }, true, Switch::Style::copper);
 
     // Clipper
-    groups.push_back ({ "Clipper", { 620, top, 250, 210 } });
+    groups.push_back ({ "Clipper", { 660, top, 210, 210 } });
     addSwitch (ids::clipOn, { "On" }, 40, { 818, top + 6 }, true);
-    addKnob (ids::clipDrive, "Drive", 56, { 630, top + 34 }, R::unipolar);
-    addKnob (ids::clipKnee, "Knee", 56, { 716, top + 34 }, R::unipolar);
-    addSwitch (ids::clipShape, { "Smooth", "Hard", "Warm" }, 62, { 630, top + 150 });
+    addKnob (ids::clipDrive, "Drive", 56, { 670, top + 34 }, R::unipolar);
+    addKnob (ids::clipKnee, "Knee", 56, { 760, top + 34 }, R::unipolar);
+    addSwitch (ids::clipShape, { "Smooth", "Hard", "Warm" }, 62, { 670, top + 150 });
 
     // Transient guard
     groups.push_back ({ "Transient guard", { 878, top, 288, 210 } });
