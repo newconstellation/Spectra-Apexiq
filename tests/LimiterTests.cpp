@@ -431,3 +431,34 @@ TEST (LimiterEngine, GainDrivesTheSignalAfterColour)
     e.processFinal (l.data(), r.data(), (int) l.size());
     EXPECT_NEAR (l[(size_t) (100 + latency)], 0.1f * std::pow (10.0f, 6.0f / 20.0f), 1e-5);
 }
+
+TEST (LimiterEngine, ColourAtDriveZeroKeepsTheLevelWithOrWithoutAutoGain)
+{
+    // J: Colour on at Drive 0 must not change the level (v0.0.3 lost 12 dB
+    // with Auto-gain off).
+    for (const bool autoGain : { true, false })
+        for (const auto tone : { LimiterEngine::Tone::tape, LimiterEngine::Tone::tube, LimiterEngine::Tone::iron })
+        {
+            LimiterEngine e;
+            auto s = transparent();
+            s.truePeakOn = false;
+            s.tone = tone;
+            s.colourDriveDb = 0.0;
+            s.colourAutoGain = autoGain;
+            e.setSettings (s);
+            e.prepare (fs, 1);
+            const int n = (int) fs * 2;
+            std::vector<float> l ((size_t) n), r;
+            for (int i = 0; i < n; ++i)
+                l[(size_t) i] = (float) (0.1 * std::sin (2.0 * std::numbers::pi * 1000.0 * i / fs));
+            r = l;
+            e.process (l.data(), r.data(), n);
+            double pIn = 0.0, pOut = 0.0;
+            for (int i = n / 2; i < n; ++i)
+            {
+                pIn += 0.01 * std::pow (std::sin (2.0 * std::numbers::pi * 1000.0 * i / fs), 2.0);
+                pOut += (double) l[(size_t) i] * l[(size_t) i];
+            }
+            EXPECT_NEAR (10.0 * std::log10 (pOut / pIn), 0.0, 0.3) << autoGain << " " << (int) tone;
+        }
+}

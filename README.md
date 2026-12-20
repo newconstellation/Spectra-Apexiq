@@ -8,14 +8,15 @@ instead of ducking the mix, and loudness metering against streaming targets.
 Part of the SPECTRA plugin family (HARMONIQ, TRANSMORPHIQ, DYNAMIQ). Design:
 the APEXIQ GUI mockup (project files, `mockups/apexiq-mockup.html`).
 
-## Status: test prototype (v0.0.3)
+## Status: test prototype (v0.0.4)
 
 The full sound engine with a plain panel that shows every control, for
 listening tests. v0.0.2 answers the first listen: cleaner true-peak and
 multiband timing, a transient-only clipper, a level + gain-reduction history,
 OVER lights and zoned level meters, and knobs that no longer move when a
 trackpad or Magic Mouse is brushed. v0.0.3 splits Input into a trim
-before Colour and a Gain knob that drives the limiters. The designed panel from the mockup, presets and A/B come
+before Colour and a Gain knob that drives the limiters. v0.0.4: Colour at
+Drive 0 no longer drops 12 dB with Auto-gain off. The designed panel from the mockup, presets and A/B come
 after the listening round.
 
 ![Editor](docs/editor-v0.0.3.png)
@@ -31,7 +32,8 @@ after the listening round.
   (-3..0 dBTP, default -1.0) is the true-peak limit. **Character** (0..100)
   moves both program-dependent release ranges from smooth to aggressive.
 - **Colour**: the TRANSMORPHIQ saturator (ADAA 2), Clean by default, Drive
-  0..18, Asymmetry, Auto-gain. Stereo or Mid/Side, as Processing.
+  0..18 (0 = unity level), Asymmetry, Auto-gain (holds the stage's output
+  at its input level as Drive rises; off, Drive adds its own dB). Stereo or Mid/Side, as Processing.
 - **Clipper**: instant soft clip on Left/Right, for transients only. It
   starts 3 dB over the ceiling less Drive (default 1 dB, so 2 dB over), but
   never below a slow peak follower of the programme (20 ms up, 300 ms down)
