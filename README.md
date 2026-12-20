@@ -8,7 +8,7 @@ instead of ducking the mix, and loudness metering against streaming targets.
 Part of the SPECTRA plugin family (HARMONIQ, TRANSMORPHIQ, DYNAMIQ). Design:
 the APEXIQ GUI mockup (project files, `mockups/apexiq-mockup.html`).
 
-## Status: test prototype (v0.0.5)
+## Status: test prototype (v0.0.6)
 
 The full sound engine with a plain panel that shows every control, for
 listening tests. v0.0.2 answers the first listen: cleaner true-peak and
@@ -18,10 +18,13 @@ trackpad or Magic Mouse is brushed. v0.0.3 splits Input into a trim
 before Colour and a Gain knob that drives the limiters. v0.0.4: Colour at
 Drive 0 no longer drops 12 dB with Auto-gain off. v0.0.5: Multiband
 Threshold knob and a dynamic-filter gain path, so the multiband can take
-over from the true-peak stage without lifting peaks. The designed panel from the mockup, presets and A/B come
+over from the true-peak stage without lifting peaks. v0.0.6: dB scales on
+the IN/OUT and gain-reduction meters, a Radar view for the loudness panel
+(short-term loudness, one turn a minute, rings around the target), and the
+Front section is now called Drive. The designed panel from the mockup, presets and A/B come
 after the listening round.
 
-![Editor](docs/editor-v0.0.3.png)
+![Editor](docs/editor-v0.0.6.png)
 
 ### Signal flow
 

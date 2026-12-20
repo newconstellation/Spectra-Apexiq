@@ -29,6 +29,7 @@ public:
     struct Placed { juce::Component* component; juce::String paramId; };
     const std::vector<Placed>& controls() const noexcept { return placed; }
     void timerCallbackForTests() { timerCallback(); }
+    void setRadarForTests (bool on) { radarMode = on; }
 
 private:
     void timerCallback() override;
@@ -44,7 +45,11 @@ private:
     std::vector<std::unique_ptr<juce::Component>> owned;
     std::vector<Placed> placed;
     std::vector<Group> groups;
-    std::unique_ptr<ui::HeaderButton> resetButton;
+    std::unique_ptr<ui::HeaderButton> resetButton, viewButton;
+    bool radarMode = false;
+    std::vector<float> radar;   // short-term LUFS, 10 a second, one minute
+    int radarPos = 0, radarTick = 0;
+    void paintRadar (juce::Graphics&, juce::Rectangle<float>, float targetLufs, bool hasTarget);
 
     // Meter state (decaying displays)
     std::array<float, 2> inDb { -90.0f, -90.0f }, outDb { -90.0f, -90.0f };
