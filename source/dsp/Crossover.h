@@ -88,6 +88,9 @@ private:
                       -> high -> allpass f1 -> split f3 -> band 2, band 3
 
     Both branches end up with allpass(f1) * allpass(f2) * allpass(f3).
+    The sum is flat in magnitude but phase rotated, which lifts the peaks of
+    limited material by several dB: the limiter does not output the sum, it
+    takes each band's reduction away from the untouched input instead.
     Two channels. Plain C++, no allocation. */
 class FourBandSplit
 {

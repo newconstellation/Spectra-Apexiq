@@ -15,7 +15,9 @@ namespace apx
 class ApexiqEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
-    static constexpr int width = 1180, height = 760;
+    static constexpr int width = 1180, height = 872;
+    /** Height of the meter strip (level bars, history, GR, loudness). */
+    static constexpr int meterHeight = 280;
 
     explicit ApexiqEditor (ApexiqProcessor&);
     ~ApexiqEditor() override;
@@ -50,7 +52,17 @@ private:
     std::array<float, 4> bandDb {};
     float momentary = -120.0f, shortTerm = -120.0f, integrated = -120.0f, range = 0.0f, truePeakMax = -120.0f, matchDb = 0.0f;
     int overs = 0;
-    juce::Rectangle<int> meterArea { 14, 56, width - 28, 168 };
+    juce::Rectangle<int> meterArea { 14, 56, width - 28, meterHeight };
+
+    // Level history (oldest first) and the OVER lights / peak holds.
+    static constexpr int historyLength = 600;   // 6 s at 10 ms a point
+    std::vector<ApexiqProcessor::HistoryPoint> history;
+    std::array<float, 2> holdDb { -120.0f, -120.0f };   // in, out: highest since the last click
+    std::array<int, 2> overFrames { 0, 0 };             // frames an OVER light stays lit
+    std::array<bool, 2> overLatched { false, false };   // lit until clicked
+    juce::Rectangle<float> inReadout, outReadout;
+    void mouseDown (const juce::MouseEvent&) override;
+    void paintHistory (juce::Graphics&, juce::Rectangle<float>);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ApexiqEditor)
 };

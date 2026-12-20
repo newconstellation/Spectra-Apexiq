@@ -19,19 +19,28 @@ namespace apx::dsp
 
     - Colour: a BandSaturator from TRANSMORPHIQ (Clean, Tape, Tube, Iron,
       Clip; Drive, Asymmetry, Auto-gain). Clean is its padded clean path.
-    - Clipper: instant soft clip on Left/Right. Its threshold sits 3 dB over
-      the ceiling, less Drive, so at Drive 0 it only touches peaks the
-      limiters would have to catch hardest.
-    - Multiband limiter: four Linkwitz-Riley bands (phase matched, so they
-      add back flat). Each band limits what of it passes 4 dB under the
+    - Clipper: instant soft clip on Left/Right, for transients only. Its
+      threshold sits 3 dB over the ceiling, less Drive, but never below a slow
+      (20 ms up, 300 ms down) peak follower of the programme plus an allowance
+      (4 dB, less a quarter of Drive and the guard), so sustained level and
+      bass pass to the limiters and only peaks that stick out are clipped.
+    - Multiband limiter: four Linkwitz-Riley bands for detection; each band's
+      reduction is subtracted from the untouched input (in + sum of
+      (gain - 1) * band), so with no reduction the signal is bit-exact and
+      never phase rotated (an allpass sum lifts the peaks of limited material
+      by several dB). Each band limits what of it passes 4 dB under the
       ceiling (6 dB soft knee), scaled by Depth and the band's Amount; Band link pulls the
-      bands' reductions together, Stereo link the two channels'. Fast attack
-      (2 ms), program-dependent release from Character.
+      bands' reductions together, Stereo link the two channels'. Attack and
+      detector release scale per band (12/6/3/2 ms, 80/40/20/10 ms) so the
+      low bands are not modulated inside a cycle; program-dependent release
+      from Character.
     - True-peak limiter: look-ahead brickwall at the ceiling (TruePeakLimiter),
       after the down-sampling filter, at the session rate: the filter would
       otherwise lift the peaks the limiter had just set (by up to a dB where
-      the clipper added harmonics above the base band). True-peak detection
-      uses the same 4x interpolation as the loudness meter's true-peak.
+      the clipper added harmonics above the base band). The gain ramp is
+      triangular across the look-ahead (two running averages), and the
+      reduction is held 15..5 ms (Character) before it releases. True-peak
+      detection uses the same 4x interpolation as the loudness meter's.
     - Transient guard: the TRANSMORPHIQ differential-envelope detector. While
       a hit lasts, the multiband stage holds back (its target drops by up to
       85 %, its attack slows 4x) and the clipper's threshold drops by up to
@@ -74,7 +83,7 @@ public:
         int solo = -1;                           // -1, or 0..3: hear one band (monitoring)
 
         bool truePeakOn = true;
-        double lookaheadMs = 1.5;
+        double lookaheadMs = 4.0;
         double kneeDb = 1.0;
         bool truePeakDetect = true;
         bool manualRelease = false;
@@ -94,8 +103,16 @@ public:
     /** The panel's Colour Drive 0..18 maps to the saturator's -12..+6 dB. */
     static constexpr double colourDriveOffsetDb = -12.0;
     static constexpr double clipHeadroomDb = 3.0, guardClipDb = 1.5;
-    static constexpr double bandThresholdDb = -4.0;   // relative to the ceiling
-    static constexpr double bandKneeDb = 6.0, bandAttackMs = 2.0;
+    static constexpr double bandThresholdDb = -1.0;   // relative to the ceiling
+    static constexpr double bandKneeDb = 4.0;
+    /** Per band (Low..High): attack, detector release (ms). Long enough that the
+        low bands are not modulated inside one cycle. */
+    static constexpr std::array<double, 4> bandAttackMs { 12.0, 6.0, 3.0, 2.0 };
+    static constexpr std::array<double, 4> bandDetectorMs { 80.0, 40.0, 20.0, 10.0 };
+    /** The clipper only takes what sticks out over the programme: its threshold
+        never sits below a slow peak follower of the input plus this much
+        (less with Drive and the guard), so sustained bass is left to the limiters. */
+    static constexpr double clipAllowanceDb = 4.0, clipFollowAttackMs = 20.0, clipFollowReleaseMs = 300.0;
     /** Base-rate samples the engine delays the signal by (both parts). */
     static int latency (double baseRate, int factor) noexcept
     {
@@ -114,10 +131,14 @@ public:
         for (auto& r : bandRelease)
             r.prepare (rate);
         guardSmooth = lim::coefficient (0.0005, rate);
-        attackBase = lim::coefficient (bandAttackMs * 0.001, rate);
-        attackSlow = lim::coefficient (4.0 * bandAttackMs * 0.001, rate);
-        for (int b = 0; b < 4; ++b)
-            detectorRelease[(size_t) b] = lim::coefficient (std::array<double, 4> { 0.030, 0.010, 0.005, 0.003 }[(size_t) b], rate);
+        for (size_t b = 0; b < 4; ++b)
+        {
+            attackBase[b] = lim::coefficient (bandAttackMs[b] * 0.001, rate);
+            attackSlow[b] = lim::coefficient (4.0 * bandAttackMs[b] * 0.001, rate);
+            detectorRelease[b] = lim::coefficient (bandDetectorMs[b] * 0.001, rate);
+        }
+        followAttack = lim::coefficient (clipFollowAttackMs * 0.001, rate);
+        followRelease = lim::coefficient (clipFollowReleaseMs * 0.001, rate);
         setSettings (settings);
         reset();
     }
@@ -135,6 +156,7 @@ public:
         bandEnv = {};
         bandGain = {};
         clipGuard = 0.0;
+        clipFollow = 0.0;
         clearMeters();
     }
 
@@ -155,13 +177,14 @@ public:
 
         const auto ch = std::clamp (s.character, 0.0, 1.0);
         for (auto& r : bandRelease)
-            r.setTimes (60.0 - 40.0 * ch, 500.0 - 380.0 * ch);
+            r.setTimes (80.0 - 50.0 * ch, 400.0 - 250.0 * ch);
         if (s.manualRelease)
             limiter.setRelease (s.releaseMs, s.releaseMs);
         else
-            limiter.setRelease (25.0 - 20.0 * ch, 300.0 - 240.0 * ch);
+            limiter.setRelease (40.0 - 30.0 * ch, 400.0 - 250.0 * ch);
         limiter.setCeiling (s.ceilingDb);
         limiter.setKnee (s.kneeDb);
+        limiter.setHold (15.0 - 10.0 * ch);
         limiter.setWindow (s.lookaheadMs);
         limiter.setTruePeak (s.truePeakDetect);
         limiter.setEnabled (s.truePeakOn);
@@ -207,7 +230,11 @@ public:
             // Clipper
             if (s.clipOn)
             {
-                const auto t = ceiling * lim::fromDb (clipHeadroomDb - s.clipDriveDb - guardClipDb * clipGuard);
+                const auto x = std::max (std::abs (l), std::abs (r));
+                clipFollow = x + (x > clipFollow ? followAttack : followRelease) * (clipFollow - x);
+                const auto allowance = std::max (0.0, clipAllowanceDb - 0.25 * s.clipDriveDb - guardClipDb * clipGuard);
+                const auto t = std::max (ceiling * lim::fromDb (clipHeadroomDb - s.clipDriveDb - guardClipDb * clipGuard),
+                                         clipFollow * lim::fromDb (allowance));
                 const auto cl = Clipper::process (l, t, clipKnee, s.clipShape);
                 const auto cr = Clipper::process (r, t, clipKnee, s.clipShape);
                 const auto over = std::max (std::abs (l) > 1.0e-9 ? std::abs (l) / std::max (std::abs (cl), 1.0e-9) : 1.0,
@@ -248,7 +275,11 @@ public:
                         t = s.link * mx + (1.0 - s.link) * t;
                     strongest = std::max (strongest, mx);
                 }
-                double outA = 0.0, outB = 0.0, before = 0.0, after = 0.0;
+                // Each band's reduction is taken away from the untouched input
+                // (out = in + sum of (gain - 1) * band): no reduction, no phase
+                // change. A solo'd band plays alone, through the split.
+                const bool soloing = s.solo >= 0;
+                double outA = soloing ? 0.0 : a, outB = soloing ? 0.0 : b, before = 0.0, after = 0.0;
                 for (size_t k = 0; k < 4; ++k)
                 {
                     double bandMax = 0.0;
@@ -257,12 +288,17 @@ public:
                     {
                         const auto t = s.bandLink * strongest + (1.0 - s.bandLink) * target[k][c];
                         auto& g = bandGain[k][c];
-                        const auto attack = attackBase + (attackSlow - attackBase) * guardBand[k];
+                        const auto attack = attackBase[k] + (attackSlow[k] - attackBase[k]) * guardBand[k];
                         g = t + (t > g ? attack : release) * (g - t);
                         bandMax = std::max (bandMax, g);
                     }
                     const auto ga = lim::fromDb (-bandGain[k][0]), gb = lim::fromDb (-bandGain[k][1]);
-                    if (s.solo < 0 || s.solo == (int) k)
+                    if (! soloing)
+                    {
+                        outA += ba[k] * (ga - 1.0);
+                        outB += bb[k] * (gb - 1.0);
+                    }
+                    else if (s.solo == (int) k)
                     {
                         outA += ba[k] * ga;
                         outB += bb[k] * gb;
@@ -318,7 +354,8 @@ public:
 private:
     void clearMeters() noexcept { meters = {}; }
 
-    double rate = 48000.0, guardSmooth = 0.0, attackBase = 0.0, attackSlow = 0.0, clipGuard = 0.0;
+    double rate = 48000.0, guardSmooth = 0.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
+    std::array<double, 4> attackBase {}, attackSlow {};
     int factor = 1;
     Settings settings;
     BandSaturator colour;

@@ -111,7 +111,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         auto g = std::make_unique<AudioProcessorParameterGroup> ("tp", "True-Peak", " | ");
         g->addChild (on (ids::tpOn, "True-Peak On", true));
-        g->addChild (fl (ids::lookahead, "Look-ahead", NormalisableRange<float> (0.5f, 5.0f), 1.5f, ms()));
+        g->addChild (fl (ids::lookahead, "Look-ahead", NormalisableRange<float> (0.5f, 5.0f), 4.0f, ms()));
         g->addChild (fl (ids::tpKnee, "Limiter Knee", NormalisableRange<float> (0.0f, 6.0f), 1.0f, db()));
         g->addChild (ch (ids::tpDetect, "Detect", { "Sample", "True-peak" }, 1));
         g->addChild (ch (ids::tpRelMode, "Release Mode", { "Auto", "Manual" }, 0));
