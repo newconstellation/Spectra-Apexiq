@@ -119,7 +119,7 @@ TEST_F (ProcessorTest, HasTheMockupsParameters)
 {
     ApexiqProcessor p;
     for (const char* id : { "in_gain", "gain", "ceiling", "character", "col_on", "col_char", "col_drive", "col_asym", "col_ag",
-                            "clip_on", "clip_drive", "clip_knee", "clip_shape", "mb_on", "mb_depth", "mb_x1", "mb_x2", "mb_x3",
+                            "clip_on", "clip_drive", "clip_knee", "clip_shape", "mb_on", "mb_depth", "mb_thr", "mb_x1", "mb_x2", "mb_x3",
                             "mb_a0", "mb_a1", "mb_a2", "mb_a3", "mb_link", "tp_on", "tp_look", "tp_knee", "tp_isp", "tp_relmode",
                             "tp_rel", "tp_safe", "tr_on", "tr_amt", "tr_sens", "tr_hold", "tr_focus", "proc", "link", "side_depth",
                             "target", "cust_lufs", "dither", "nshape", "match", "os", "bypass" })

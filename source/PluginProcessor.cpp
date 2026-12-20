@@ -141,6 +141,7 @@ void ApexiqProcessor::updateFromParameters() noexcept
 
     s.multibandOn = on (ids::mbOn);
     s.depth = value (ids::mbDepth) / 100.0;
+    s.multibandThresholdDb = value (ids::mbThreshold);
     s.crossovers = { value (ids::mbX1), value (ids::mbX2), value (ids::mbX3) };
     s.bandAmount = { value (ids::mbAmount0) / 100.0, value (ids::mbAmount1) / 100.0,
                      value (ids::mbAmount2) / 100.0, value (ids::mbAmount3) / 100.0 };

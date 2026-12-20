@@ -8,7 +8,7 @@ instead of ducking the mix, and loudness metering against streaming targets.
 Part of the SPECTRA plugin family (HARMONIQ, TRANSMORPHIQ, DYNAMIQ). Design:
 the APEXIQ GUI mockup (project files, `mockups/apexiq-mockup.html`).
 
-## Status: test prototype (v0.0.4)
+## Status: test prototype (v0.0.5)
 
 The full sound engine with a plain panel that shows every control, for
 listening tests. v0.0.2 answers the first listen: cleaner true-peak and
@@ -16,7 +16,9 @@ multiband timing, a transient-only clipper, a level + gain-reduction history,
 OVER lights and zoned level meters, and knobs that no longer move when a
 trackpad or Magic Mouse is brushed. v0.0.3 splits Input into a trim
 before Colour and a Gain knob that drives the limiters. v0.0.4: Colour at
-Drive 0 no longer drops 12 dB with Auto-gain off. The designed panel from the mockup, presets and A/B come
+Drive 0 no longer drops 12 dB with Auto-gain off. v0.0.5: Multiband
+Threshold knob and a dynamic-filter gain path, so the multiband can take
+over from the true-peak stage without lifting peaks. The designed panel from the mockup, presets and A/B come
 after the listening round.
 
 ![Editor](docs/editor-v0.0.3.png)
@@ -40,14 +42,16 @@ after the listening round.
   plus 4 dB (less a quarter of Drive and the guard), so sustained level and
   bass go to the limiters. Knee hard..soft; shapes Smooth, Hard, Warm.
 - **Multiband**: four Linkwitz-Riley bands for detection, crossovers
-  120 / 1k / 6k by default. Each band's reduction is subtracted from the
-  untouched input, so with no reduction the signal passes bit-exact (summing
-  the bands would phase-rotate it, which lifted a mastered track's peaks
-  ~7 dB in v0.0.1). A band limits what of it passes 1 dB under the
-  ceiling (4 dB knee), scaled by Depth and its Amount. Attack and detector
-  release per band, Low to High: 12/6/3/2 ms and 80/40/20/10 ms; release
-  80..30 ms fast to 400..150 ms sustained (Character). Band link, Stereo link,
-  Side depth in Mid/Side. Band Solo for listening.
+  120 / 1k / 6k by default. A band limits what of it passes over
+  **Threshold** (-12..0 dB under the ceiling, default -4; 4 dB knee), scaled
+  by Depth and its Amount. The reductions are applied through dynamic
+  filters (low shelf, two bells, high shelf) that are a plain wire at 0 dB:
+  no reduction, no change, and no bump beside a reduced band (summing or
+  subtracting the split's bands phase-rotated limited material and lifted
+  its peaks, by ~7 dB in v0.0.1). Attack and detector release per band, Low
+  to High: 12/6/3/2 ms and 80/40/20/10 ms; release 80..30 ms fast to
+  400..150 ms sustained (Character). Band link, Stereo link, Side depth in
+  Mid/Side. Band Solo for listening.
 - **True-peak limiter**: look-ahead brickwall at the session rate after the
   down-sampling filter (so the filter cannot lift the peaks again). Look-ahead
   0.5..5 ms, default 4 (the latency stays at 5 ms whatever the setting),

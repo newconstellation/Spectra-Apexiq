@@ -70,6 +70,7 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     groups.push_back ({ "Multiband", { 14, row2, 560, 280 } });
     addSwitch (ids::mbOn, { "On" }, 40, { 522, row2 + 6 }, true);
     addKnob (ids::mbDepth, "Depth", 60, { 24, row2 + 34 }, R::unipolar);
+    addKnob (ids::mbThreshold, "Threshold", 44, { 24, row2 + 140 }, R::unipolar);
     addKnob (ids::mbX1, "Low x", 44, { 120, row2 + 40 }, R::unipolar);
     addKnob (ids::mbX2, "Mid x", 44, { 200, row2 + 40 }, R::unipolar);
     addKnob (ids::mbX3, "High x", 44, { 280, row2 + 40 }, R::unipolar);

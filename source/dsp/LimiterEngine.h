@@ -80,6 +80,7 @@ public:
 
         bool multibandOn = true;
         double depth = 0.6;                      // 0..1
+        double multibandThresholdDb = -4.0;      // relative to the ceiling
         std::array<double, 3> crossovers { 120.0, 1000.0, 6000.0 };
         std::array<double, 4> bandAmount { 1.0, 1.0, 0.8, 0.6 };
         double bandLink = 0.3;                   // 0..1
@@ -106,7 +107,6 @@ public:
     /** The panel's Colour Drive 0..18 maps to the saturator's -12..+6 dB. */
     static constexpr double colourDriveOffsetDb = -12.0;
     static constexpr double clipHeadroomDb = 3.0, guardClipDb = 1.5;
-    static constexpr double bandThresholdDb = -1.0;   // relative to the ceiling
     static constexpr double bandKneeDb = 4.0;
     /** Per band (Low..High): attack, detector release (ms). Long enough that the
         low bands are not modulated inside one cycle. */
@@ -151,6 +151,7 @@ public:
     {
         colour.reset();
         split.reset();
+        eq.reset();
         limiter.reset();
         guard.reset();
         for (auto& d : bandGuards)
@@ -184,6 +185,7 @@ public:
         colour.setSettings (b);
 
         split.setCrossovers (s.crossovers[0], s.crossovers[1], s.crossovers[2], rate);
+        eq.setFrequencies (s.crossovers[0], s.crossovers[1], s.crossovers[2], rate);
 
         const auto ch = std::clamp (s.character, 0.0, 1.0);
         for (auto& r : bandRelease)
@@ -216,7 +218,7 @@ public:
         const auto& s = settings;
         const auto ceiling = lim::fromDb (s.ceilingDb);
         const auto clipKnee = 0.05 + 0.45 * std::clamp (s.clipKnee, 0.0, 1.0);
-        const auto bandThreshold = s.ceilingDb + bandThresholdDb;
+        const auto bandThreshold = s.ceilingDb + s.multibandThresholdDb;
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -296,11 +298,10 @@ public:
                         t = s.link * mx + (1.0 - s.link) * t;
                     strongest = std::max (strongest, mx);
                 }
-                // Each band's reduction is taken away from the untouched input
-                // (out = in + sum of (gain - 1) * band): no reduction, no phase
-                // change. A solo'd band plays alone, through the split.
+                // The reductions are applied through the dynamic shelves/bells
+                // (no reduction, no change). A solo'd band plays alone, through the split.
                 const bool soloing = s.solo >= 0;
-                double outA = soloing ? 0.0 : a, outB = soloing ? 0.0 : b, before = 0.0, after = 0.0;
+                double outA = 0.0, outB = 0.0, before = 0.0, after = 0.0;
                 for (size_t k = 0; k < 4; ++k)
                 {
                     double bandMax = 0.0;
@@ -314,12 +315,7 @@ public:
                         bandMax = std::max (bandMax, g);
                     }
                     const auto ga = lim::fromDb (-bandGain[k][0]), gb = lim::fromDb (-bandGain[k][1]);
-                    if (! soloing)
-                    {
-                        outA += ba[k] * (ga - 1.0);
-                        outB += bb[k] * (gb - 1.0);
-                    }
-                    else if (s.solo == (int) k)
+                    if (soloing && s.solo == (int) k)
                     {
                         outA += ba[k] * ga;
                         outB += bb[k] * gb;
@@ -327,6 +323,11 @@ public:
                     before += ba[k] * ba[k] + bb[k] * bb[k];
                     after += ba[k] * ba[k] * ga * ga + bb[k] * bb[k] * gb * gb;
                     meters.band[k] = std::max (meters.band[k], bandMax);
+                }
+                if (! soloing)
+                {
+                    outA = eq.process (0, a, { bandGain[0][0], bandGain[1][0], bandGain[2][0], bandGain[3][0] });
+                    outB = eq.process (1, b, { bandGain[0][1], bandGain[1][1], bandGain[2][1], bandGain[3][1] });
                 }
                 meters.multiband = std::max (meters.multiband, before > 1.0e-12 ? 10.0 * std::log10 (before / std::max (after, 1.0e-30)) : 0.0);
                 l = s.midSide ? outA + outB : outA;
@@ -381,6 +382,7 @@ private:
     Settings settings;
     BandSaturator colour;
     FourBandSplit split;
+    DynamicEq eq;
     TruePeakLimiter limiter;
     TransientDetector guard;
     std::array<TransientDetector, 4> bandGuards;

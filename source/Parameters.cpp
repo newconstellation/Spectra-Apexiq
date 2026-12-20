@@ -97,6 +97,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         auto g = std::make_unique<AudioProcessorParameterGroup> ("mb", "Multiband", " | ");
         g->addChild (on (ids::mbOn, "Multiband On", true));
         g->addChild (fl (ids::mbDepth, "Multiband Depth", NormalisableRange<float> (0.0f, 100.0f), 60.0f, percent()));
+        g->addChild (fl (ids::mbThreshold, "Multiband Threshold", NormalisableRange<float> (-12.0f, 0.0f), -4.0f, signedDb()));
         g->addChild (fl (ids::mbX1, "Crossover Low", skewed (40.0f, 400.0f, 120.0f), 120.0f, hz()));
         g->addChild (fl (ids::mbX2, "Crossover Mid", skewed (300.0f, 3000.0f, 1000.0f), 1000.0f, hz()));
         g->addChild (fl (ids::mbX3, "Crossover High", skewed (2000.0f, 14000.0f, 6000.0f), 6000.0f, hz()));

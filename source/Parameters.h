@@ -32,6 +32,7 @@ namespace ids
     // Multiband
     inline constexpr auto mbOn    = "mb_on";
     inline constexpr auto mbDepth = "mb_depth";
+    inline constexpr auto mbThreshold = "mb_thr";   // dB relative to the ceiling
     inline constexpr auto mbX1    = "mb_x1";
     inline constexpr auto mbX2    = "mb_x2";
     inline constexpr auto mbX3    = "mb_x3";

@@ -89,8 +89,8 @@ private:
 
     Both branches end up with allpass(f1) * allpass(f2) * allpass(f3).
     The sum is flat in magnitude but phase rotated, which lifts the peaks of
-    limited material by several dB: the limiter does not output the sum, it
-    takes each band's reduction away from the untouched input instead.
+    limited material by several dB: the limiter only detects with the bands
+    and applies their reductions through DynamicEq.
     Two channels. Plain C++, no allocation. */
 class FourBandSplit
 {
@@ -131,6 +131,78 @@ public:
 private:
     struct Channel { LinkwitzRiley mid, low, high, apLow, apHigh; };
     std::array<Channel, 2> channels;
+};
+
+/** The multiband stage's gain path: a low shelf (f1), two bells (between
+    the crossovers) and a high shelf (f3), each set to its band's reduction
+    every sample (Simper's trapezoidal SVF, safe to modulate). At 0 dB every
+    filter is exactly a wire, so the signal is untouched until a band works,
+    and a reduction is a smooth minimum-phase dip with no bump beside it
+    (subtracting the split's bands from the input left a bump at each
+    crossover that lifted peaks). Two channels. Plain C++, no allocation. */
+class DynamicEq
+{
+public:
+    void setFrequencies (double f1, double f2, double f3, double rate) noexcept
+    {
+        f1 = std::clamp (f1, 20.0, 0.4 * rate);
+        f2 = std::clamp (std::max (f2, f1 * FourBandSplit::minSpacing), 20.0, 0.42 * rate);
+        f3 = std::clamp (std::max (f3, f2 * FourBandSplit::minSpacing), 20.0, 0.44 * rate);
+        const auto c1 = std::sqrt (f1 * f2), c2 = std::sqrt (f2 * f3);
+        const std::array<double, 4> fc { f1, c1, c2, f3 };
+        q[1] = std::clamp (c1 / (f2 - f1), 0.3, 2.0);
+        q[2] = std::clamp (c2 / (f3 - f2), 0.3, 2.0);
+        for (size_t k = 0; k < 4; ++k)
+            t[k] = std::tan (std::numbers::pi * fc[k] / rate);
+    }
+
+    void reset() noexcept
+    {
+        for (auto& c : state)
+            for (auto& st : c)
+                st = {};
+    }
+
+    /** `reductionDb`: each band's reduction (dB, >= 0). */
+    double process (int channel, double x, const std::array<double, 4>& reductionDb) noexcept
+    {
+        auto& st = state[(size_t) (channel & 1)];
+        for (size_t k = 0; k < 4; ++k)
+        {
+            const auto db = -std::max (0.0, reductionDb[k]);   // at 0 dB the filter outputs x exactly
+            const auto A = std::exp (db * (std::numbers::ln10 / 40.0));
+            double g, kk, m0, m1, m2;
+            if (k == 0)            // low shelf
+            {
+                g = t[k] / std::sqrt (A); kk = std::numbers::sqrt2;
+                m0 = 1.0; m1 = kk * (A - 1.0); m2 = A * A - 1.0;
+            }
+            else if (k == 3)       // high shelf
+            {
+                g = t[k] * std::sqrt (A); kk = std::numbers::sqrt2;
+                m0 = A * A; m1 = kk * (1.0 - A) * A; m2 = 1.0 - A * A;
+            }
+            else                   // bell
+            {
+                g = t[k]; kk = 1.0 / (q[k] * A);
+                m0 = 1.0; m1 = kk * (A * A - 1.0); m2 = 0.0;
+            }
+            const auto a1 = 1.0 / (1.0 + g * (g + kk)), a2 = g * a1, a3 = g * a2;
+            auto& f = st[k];
+            const auto v3 = x - f.ic2;
+            const auto v1 = a1 * f.ic1 + a2 * v3;
+            const auto v2 = f.ic2 + a2 * f.ic1 + a3 * v3;
+            f.ic1 = 2.0 * v1 - f.ic1;
+            f.ic2 = 2.0 * v2 - f.ic2;
+            x = m0 * x + m1 * v1 + m2 * v2;
+        }
+        return x;
+    }
+
+private:
+    struct State { double ic1 = 0.0, ic2 = 0.0; };
+    std::array<double, 4> t { 0.01, 0.02, 0.1, 0.4 }, q { 0.707, 0.5, 0.5, 0.707 };
+    std::array<std::array<State, 4>, 2> state {};
 };
 
 } // namespace apx::dsp
