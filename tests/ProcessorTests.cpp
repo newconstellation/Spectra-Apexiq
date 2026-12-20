@@ -290,4 +290,17 @@ TEST_F (ProcessorTest, EditorOpensRendersAndShowsEveryParameter)
         juce::FileOutputStream out (file);
         juce::PNGImageFormat().writeImageToStream (image, out);
     }
+
+    // The radar view paints too (SH_SNAPSHOT_RADAR=file.png to look at it).
+    ed->setRadarForTests (true);
+    playLoop (p, 20.0, 0.0f, [&] { if (++ticks % 3 == 0) ed->timerCallbackForTests(); });
+    auto radarImage = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+    EXPECT_EQ (radarImage.getWidth(), apx::ApexiqEditor::width);
+    if (auto path = juce::SystemStats::getEnvironmentVariable ("SH_SNAPSHOT_RADAR", {}); path.isNotEmpty())
+    {
+        juce::File file (path);
+        file.deleteFile();
+        juce::FileOutputStream out (file);
+        juce::PNGImageFormat().writeImageToStream (radarImage, out);
+    }
 }
