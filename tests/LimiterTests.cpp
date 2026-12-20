@@ -415,3 +415,19 @@ TEST (LimiterEngine, MultibandWithoutReductionLeavesTheSignalUntouched)
         worst = std::max (worst, (double) std::abs (l[i] - in[i - (size_t) latency]));
     EXPECT_LT (worst, 1.0e-5);
 }
+
+TEST (LimiterEngine, GainDrivesTheSignalAfterColour)
+{
+    LimiterEngine e;
+    auto s = transparent();
+    s.truePeakOn = false;
+    s.driveDb = 6.0;
+    e.setSettings (s);
+    e.prepare (fs, 1);
+    const auto latency = LimiterEngine::latency (fs, 1);
+    std::vector<float> l (6000, 0.0f), r (6000, 0.0f);
+    l[100] = r[100] = 0.1f;
+    e.process (l.data(), r.data(), (int) l.size());
+    e.processFinal (l.data(), r.data(), (int) l.size());
+    EXPECT_NEAR (l[(size_t) (100 + latency)], 0.1f * std::pow (10.0f, 6.0f / 20.0f), 1e-5);
+}

@@ -8,23 +8,26 @@ instead of ducking the mix, and loudness metering against streaming targets.
 Part of the SPECTRA plugin family (HARMONIQ, TRANSMORPHIQ, DYNAMIQ). Design:
 the APEXIQ GUI mockup (project files, `mockups/apexiq-mockup.html`).
 
-## Status: test prototype (v0.0.2)
+## Status: test prototype (v0.0.3)
 
 The full sound engine with a plain panel that shows every control, for
 listening tests. v0.0.2 answers the first listen: cleaner true-peak and
 multiband timing, a transient-only clipper, a level + gain-reduction history,
 OVER lights and zoned level meters, and knobs that no longer move when a
-trackpad or Magic Mouse is brushed. The designed panel from the mockup, presets and A/B come
+trackpad or Magic Mouse is brushed. v0.0.3 splits Input into a trim
+before Colour and a Gain knob that drives the limiters. The designed panel from the mockup, presets and A/B come
 after the listening round.
 
-![Editor](docs/editor-v0.0.2.png)
+![Editor](docs/editor-v0.0.3.png)
 
 ### Signal flow
 
-    Input -> [oversampled: Colour -> Clipper -> 4-band limiter] -> down-sample
+    Input trim -> [oversampled: Colour -> Gain -> Clipper -> 4-band limiter] -> down-sample
           -> True-peak limiter -> Final clip -> Delta / Bypass (Match) -> Dither
 
-- **Input** pushes the mix into fixed thresholds (L2 style). **Ceiling**
+- **Input trim** (-12..+12 dB) sets the level into Colour. **Gain**
+  (0..+30 dB, after Colour) pushes the mix into the clipper and limiters'
+  fixed thresholds (L2 style), so loudness and saturation are set apart. **Ceiling**
   (-3..0 dBTP, default -1.0) is the true-peak limit. **Character** (0..100)
   moves both program-dependent release ranges from smooth to aggressive.
 - **Colour**: the TRANSMORPHIQ saturator (ADAA 2), Clean by default, Drive
@@ -78,10 +81,10 @@ Loudness at defaults (integrated, every render -1.00 dBTP, no overs):
 
 | | v0.0.1 | v0.0.2 |
 |---|---|---|
-| Jazz reference, Input +10 | -13.9 LUFS | -13.8 LUFS |
-| Jazz reference, Input +14 | | -10.6 LUFS |
-| Mastered rock (-10.3 LUFS raw), Input +3 | -10.0 LUFS | -7.7 LUFS |
-| Mastered rock, Input +6 | | -7.6 LUFS (-6.8 with Clipper Drive 12) |
+| Jazz reference, Gain +10 | -13.9 LUFS | -13.8 LUFS |
+| Jazz reference, Gain +14 | | -10.6 LUFS |
+| Mastered rock (-10.3 LUFS raw), Gain +3 | -10.0 LUFS | -7.7 LUFS |
+| Mastered rock, Gain +6 | | -7.6 LUFS (-6.8 with Clipper Drive 12) |
 
 Past the clean level of dense material, more Input mostly adds reduction;
 Clipper Drive and Character are the louder (dirtier) routes.

@@ -66,7 +66,7 @@ public:
         the audio thread into a lock-free queue, read by the editor. */
     struct HistoryPoint
     {
-        float inDb = -120.0f, outDb = -120.0f;                  // peak over the step (driven input, output)
+        float inDb = -120.0f, outDb = -120.0f;                  // peak over the step (input after trim and Gain, output)
         float clipDb = 0.0f, multibandDb = 0.0f, truePeakDb = 0.0f;   // largest reduction over the step
         float guard = 0.0f;                                     // 0..1
     };

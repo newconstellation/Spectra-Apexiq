@@ -14,7 +14,7 @@ namespace apx::dsp
 /** The wet path of SPECTRA | APEXIQ on a Left/Right pair, at the processing
     (oversampled) rate:
 
-        Colour -> Clipper -> Multiband limiter      (process(), oversampled)
+        Colour -> Gain -> Clipper -> Multiband limiter      (process(), oversampled)
         -> down-sampling (the caller) -> True-peak limiter   (processFinal(), base rate)
 
     - Colour: a BandSaturator from TRANSMORPHIQ (Clean, Tape, Tube, Iron,
@@ -63,6 +63,7 @@ public:
     {
         double ceilingDb = -1.0;
         double character = 0.4;                  // 0..1
+        double driveDb = 0.0;                    // Gain: after Colour, into the clipper and limiters
 
         bool colourOn = true;
         Tone tone = Tone::clean;
@@ -139,6 +140,7 @@ public:
         }
         followAttack = lim::coefficient (clipFollowAttackMs * 0.001, rate);
         followRelease = lim::coefficient (clipFollowReleaseMs * 0.001, rate);
+        driveSmooth = lim::coefficient (0.02, rate);
         setSettings (settings);
         reset();
     }
@@ -157,6 +159,7 @@ public:
         bandGain = {};
         clipGuard = 0.0;
         clipFollow = 0.0;
+        drive = lim::fromDb (settings.driveDb);
         clearMeters();
     }
 
@@ -199,7 +202,7 @@ public:
     }
 
     /** Jumps smoothed values to their targets (after prepare or a preset load). */
-    void snap() noexcept { colour.snap(); }
+    void snap() noexcept { colour.snap(); drive = lim::fromDb (settings.driveDb); }
 
     void process (float* left, float* right, int numSamples) noexcept
     {
@@ -225,6 +228,14 @@ public:
                 a = fa; b = fb;
                 l = s.midSide ? a + b : a;
                 r = s.midSide ? a - b : b;
+            }
+
+            // Gain: the drive into the clipper and limiters (20 ms smoothing)
+            {
+                const auto target = lim::fromDb (s.driveDb);
+                drive = target + driveSmooth * (drive - target);
+                l *= drive;
+                r *= drive;
             }
 
             // Clipper
@@ -354,7 +365,7 @@ public:
 private:
     void clearMeters() noexcept { meters = {}; }
 
-    double rate = 48000.0, guardSmooth = 0.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
+    double rate = 48000.0, guardSmooth = 0.0, driveSmooth = 0.0, drive = 1.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
     std::array<double, 4> attackBase {}, attackSlow {};
     int factor = 1;
     Settings settings;

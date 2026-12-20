@@ -118,7 +118,7 @@ namespace
 TEST_F (ProcessorTest, HasTheMockupsParameters)
 {
     ApexiqProcessor p;
-    for (const char* id : { "in_gain", "ceiling", "character", "col_on", "col_char", "col_drive", "col_asym", "col_ag",
+    for (const char* id : { "in_gain", "gain", "ceiling", "character", "col_on", "col_char", "col_drive", "col_asym", "col_ag",
                             "clip_on", "clip_drive", "clip_knee", "clip_shape", "mb_on", "mb_depth", "mb_x1", "mb_x2", "mb_x3",
                             "mb_a0", "mb_a1", "mb_a2", "mb_a3", "mb_link", "tp_on", "tp_look", "tp_knee", "tp_isp", "tp_relmode",
                             "tp_rel", "tp_safe", "tr_on", "tr_amt", "tr_sens", "tr_hold", "tr_focus", "proc", "link", "side_depth",
@@ -146,6 +146,7 @@ TEST_F (ProcessorTest, DefaultsToFourTimesOversamplingAndAMinusOneCeiling)
     // -12..+24 dB range: 0 dB round-trips through 1/3 normalised, which lands
     // within ~4e-7 dB of zero on some platforms (inaudible).
     EXPECT_NEAR (p.apvts.getRawParameterValue ("in_gain")->load(), 0.0f, 1.0e-5f);
+    EXPECT_NEAR (p.apvts.getRawParameterValue ("gain")->load(), 0.0f, 1.0e-5f);
 }
 
 TEST_F (ProcessorTest, HotInputStaysUnderTheCeilingAtEveryFactor)
@@ -154,7 +155,7 @@ TEST_F (ProcessorTest, HotInputStaysUnderTheCeilingAtEveryFactor)
     {
         ApexiqProcessor p;
         setParam (p, "os", (float) os);
-        setParam (p, "in_gain", 12.0f);
+        setParam (p, "gain", 12.0f);
         const auto out = playLoop (p, 3.0);
         EXPECT_LE (peakDb (out, (size_t) fs), -1.0 + 0.02) << "os " << os;   // sample peaks; the true peak is checked below
         EXPECT_GT (peakDb (out, (size_t) fs), -2.0) << "os " << os;
@@ -164,7 +165,7 @@ TEST_F (ProcessorTest, HotInputStaysUnderTheCeilingAtEveryFactor)
 TEST_F (ProcessorTest, TruePeakMeterShowsNoOversAtDefaults)
 {
     ApexiqProcessor p;
-    setParam (p, "in_gain", 12.0f);
+    setParam (p, "gain", 12.0f);
     playLoop (p, 6.0);
     EXPECT_LE (p.loudness().truePeakMaxDb(), -1.0 + 0.1);
     EXPECT_GT (p.loudness().integratedLufs(), -20.0);
@@ -173,7 +174,7 @@ TEST_F (ProcessorTest, TruePeakMeterShowsNoOversAtDefaults)
 TEST_F (ProcessorTest, EveryStageTakesItsShare)
 {
     ApexiqProcessor p;
-    setParam (p, "in_gain", 14.0f);
+    setParam (p, "gain", 14.0f);
     setParam (p, "clip_drive", 4.0f);
     float clip = 0, mb = 0, tp = 0;
     playLoop (p, 3.0, 0.0f, [&]
@@ -215,7 +216,7 @@ TEST_F (ProcessorTest, BypassIsTheDelayedInputWhenMatchIsOff)
 {
     ApexiqProcessor p;
     setParam (p, "match", 0.0f);
-    setParam (p, "in_gain", 10.0f);
+    setParam (p, "gain", 10.0f);
     setParam (p, "bypass", 1.0f);
     auto [out, in] = renderSine (p, 1.0, 0.5f);
     EXPECT_LT (alignmentError (p, out, in), 1.0e-5);
@@ -224,7 +225,7 @@ TEST_F (ProcessorTest, BypassIsTheDelayedInputWhenMatchIsOff)
 TEST_F (ProcessorTest, MatchedBypassPlaysAtTheProcessedLoudness)
 {
     ApexiqProcessor p;
-    setParam (p, "in_gain", 10.0f);
+    setParam (p, "gain", 10.0f);
     playLoop (p, 5.0, -12.0f);
     const auto processed = p.loudness().shortTermLufs();
     // Bypass without re-preparing (as a host does), keep playing.
@@ -260,7 +261,7 @@ TEST_F (ProcessorTest, DeltaIsWhatTheChainTakesAway)
 TEST_F (ProcessorTest, EditorOpensRendersAndShowsEveryParameter)
 {
     ApexiqProcessor p;
-    setParam (p, "in_gain", 10.0f);
+    setParam (p, "gain", 10.0f);
     std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
     ASSERT_NE (editor, nullptr);
     auto* ed = dynamic_cast<apx::ApexiqEditor*> (editor.get());

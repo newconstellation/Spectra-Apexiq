@@ -11,7 +11,8 @@ namespace apx
 namespace ids
 {
     // Front
-    inline constexpr auto inputGain = "in_gain";
+    inline constexpr auto inputGain = "in_gain";   // trim before Colour
+    inline constexpr auto gain      = "gain";      // drive into the clipper and limiters
     inline constexpr auto ceiling   = "ceiling";
     inline constexpr auto character = "character";
 

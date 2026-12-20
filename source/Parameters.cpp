@@ -62,7 +62,8 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         auto g = std::make_unique<AudioProcessorParameterGroup> ("front", "Front", " | ");
         // Continuous so 0 is exact.
-        g->addChild (fl (ids::inputGain, "Input", NormalisableRange<float> (-12.0f, 24.0f), 0.0f, signedDb()));
+        g->addChild (fl (ids::inputGain, "Input", NormalisableRange<float> (-12.0f, 12.0f), 0.0f, signedDb()));
+        g->addChild (fl (ids::gain, "Gain", NormalisableRange<float> (0.0f, 30.0f), 0.0f, signedDb()));
         g->addChild (fl (ids::ceiling, "Ceiling", NormalisableRange<float> (-3.0f, 0.0f, 0.1f), -1.0f,
                          withText ("dBTP", [] (float v) { return String (v, 1); })));
         g->addChild (fl (ids::character, "Character", NormalisableRange<float> (0.0f, 100.0f), 40.0f,
