@@ -19,6 +19,8 @@ namespace apx::dsp
 
     - Colour: a BandSaturator from TRANSMORPHIQ (Clean, Tape, Tube, Iron,
       Clip; Drive, Asymmetry, Auto-gain). Clean is its padded clean path.
+      Drive 0 is unity level; Auto-gain holds the stage's output at its input
+      level (0.3 s RMS match) as Drive goes up, otherwise Drive adds level.
     - Clipper: instant soft clip on Left/Right, for transients only. Its
       threshold sits 3 dB over the ceiling, less Drive, but never below a slow
       (20 ms up, 300 ms down) peak follower of the programme plus an allowance
@@ -160,6 +162,7 @@ public:
         clipGuard = 0.0;
         clipFollow = 0.0;
         drive = lim::fromDb (settings.driveDb);
+        colourMakeup = colourMakeupTarget;
         clearMeters();
     }
 
@@ -173,6 +176,10 @@ public:
         b.asymmetry = s.asymmetry;
         b.mix = clean ? 0.0 : 1.0;
         b.autoGain = s.colourAutoGain;
+        // Drive 0 = unity: the saturator is fed (Drive - 12) dB, so without
+        // Auto-gain give those 12 dB back after it. Then Drive only adds level
+        // by its own amount, and Drive 0 changes nothing but the tone.
+        colourMakeupTarget = (! clean && ! s.colourAutoGain) ? lim::fromDb (-colourDriveOffsetDb) : 1.0;
         b.domain = s.midSide ? BandSaturator::Domain::midSide : BandSaturator::Domain::leftRight;
         colour.setSettings (b);
 
@@ -202,7 +209,7 @@ public:
     }
 
     /** Jumps smoothed values to their targets (after prepare or a preset load). */
-    void snap() noexcept { colour.snap(); drive = lim::fromDb (settings.driveDb); }
+    void snap() noexcept { colour.snap(); drive = lim::fromDb (settings.driveDb); colourMakeup = colourMakeupTarget; }
 
     void process (float* left, float* right, int numSamples) noexcept
     {
@@ -225,6 +232,9 @@ public:
                 auto a = s.midSide ? 0.5 * (l + r) : l, b = s.midSide ? 0.5 * (l - r) : r;
                 float fa = (float) a, fb = (float) b;
                 colour.process (fa, fb);
+                colourMakeup = colourMakeupTarget + driveSmooth * (colourMakeup - colourMakeupTarget);
+                fa = (float) (fa * colourMakeup);
+                fb = (float) (fb * colourMakeup);
                 a = fa; b = fb;
                 l = s.midSide ? a + b : a;
                 r = s.midSide ? a - b : b;
@@ -365,7 +375,7 @@ public:
 private:
     void clearMeters() noexcept { meters = {}; }
 
-    double rate = 48000.0, guardSmooth = 0.0, driveSmooth = 0.0, drive = 1.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
+    double rate = 48000.0, guardSmooth = 0.0, driveSmooth = 0.0, drive = 1.0, colourMakeup = 1.0, colourMakeupTarget = 1.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
     std::array<double, 4> attackBase {}, attackSlow {};
     int factor = 1;
     Settings settings;
