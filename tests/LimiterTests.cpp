@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <utility>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -21,6 +23,8 @@ namespace
 
 TEST (FourBandSplit, BandsAddBackFlat)
 {
+    // Flat in power (the sum is an allpass; the engine never outputs it, see
+    // MultibandWithoutReductionLeavesTheSignalUntouched).
     for (const double f : { 30.0, 90.0, 120.0, 400.0, 1000.0, 3000.0, 6000.0, 12000.0, 18000.0 })
     {
         FourBandSplit split;
@@ -324,4 +328,90 @@ TEST (TransientDetector, RespondsToHitsNotToSteadyLevel)
         hit = std::max (hit, d.process (i < 200 ? 1.5 : 0.3));   // +14 dB
     EXPECT_LT (steady, 0.01);
     EXPECT_GT (hit, 0.9);
+}
+
+namespace
+{
+    double goertzel (const std::vector<float>& x, size_t from, double freq)
+    {
+        const auto w = 2.0 * std::numbers::pi * freq / fs;
+        double re = 0.0, im = 0.0;
+        for (size_t i = from; i < x.size(); ++i)
+        {
+            re += x[i] * std::cos (w * (double) i);
+            im -= x[i] * std::sin (w * (double) i);
+        }
+        return std::hypot (re, im);
+    }
+
+    /** THD (%) of a 60 Hz sine driven `overDb` over the ceiling through the
+        defaults, and the clipper's largest reduction once settled. */
+    std::pair<double, double> lowSineThd (double overDb)
+    {
+        LimiterEngine e;
+        LimiterEngine::Settings s;   // defaults
+        e.setSettings (s);
+        e.prepare (fs, 1);
+        const int n = (int) fs * 4;
+        const auto amp = std::pow (10.0, (s.ceilingDb + overDb) / 20.0);
+        std::vector<float> l ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            l[(size_t) i] = (float) (amp * std::sin (2.0 * std::numbers::pi * 60.0 * i / fs));
+        auto r = l;
+        double clip = 0.0;
+        for (int start = 0; start < n; start += 480)
+        {
+            e.process (l.data() + start, r.data() + start, 480);
+            e.processFinal (l.data() + start, r.data() + start, 480);
+            const auto m = e.takeMeters();
+            if (start > n / 2)
+                clip = std::max (clip, m.clip);
+        }
+        const auto from = (size_t) (n / 2);
+        const auto f = goertzel (l, from, 60.0);
+        double h = 0.0;
+        for (int k = 2; k <= 30; ++k)
+            h += std::pow (goertzel (l, from, 60.0 * k), 2.0);
+        return { 100.0 * std::sqrt (h) / f, clip };
+    }
+}
+
+TEST (LimiterEngine, SustainedBassIsLimitedNotSplattered)
+{
+    // Sustained low end should be turned down by the limiters, not clipped or
+    // modulated inside each cycle (the "splat" of v0.0.1).
+    for (const double over : { 3.0, 6.0, 10.0 })
+    {
+        const auto [thd, clip] = lowSineThd (over);
+        std::printf ("60 Hz +%.0f dB: THD %.3f %%, clip %.2f dB\n", over, thd, clip);
+        EXPECT_LT (thd, 1.0) << over;
+        EXPECT_LT (clip, 0.1) << over;
+    }
+}
+
+TEST (LimiterEngine, MultibandWithoutReductionLeavesTheSignalUntouched)
+{
+    // Limited material through the multiband stage with nothing to reduce: the
+    // output is the input (no allpass phase rotation lifting its peaks).
+    LimiterEngine e;
+    LimiterEngine::Settings s;
+    s.tone = LimiterEngine::Tone::clean;
+    s.clipOn = false;
+    s.truePeakOn = false;
+    s.multibandOn = true;
+    s.depth = 0.0;
+    e.setSettings (s);
+    e.prepare (fs, 1);
+    std::vector<float> l ((size_t) fs), r;
+    for (size_t i = 0; i < l.size(); ++i)   // a clipped square-ish 80 Hz + 3 kHz
+        l[i] = (float) std::clamp (1.5 * std::sin (2.0 * std::numbers::pi * 80.0 * (double) i / fs)
+                                   + 0.3 * std::sin (2.0 * std::numbers::pi * 3000.0 * (double) i / fs), -0.5, 0.5);
+    r = l;
+    const auto in = l;
+    e.process (l.data(), r.data(), (int) l.size());
+    const auto latency = BandSaturator::latency (1);
+    double worst = 0.0;
+    for (size_t i = (size_t) latency; i < l.size(); ++i)
+        worst = std::max (worst, (double) std::abs (l[i] - in[i - (size_t) latency]));
+    EXPECT_LT (worst, 1.0e-5);
 }

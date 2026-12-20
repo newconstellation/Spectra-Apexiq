@@ -339,12 +339,28 @@ void Knob::nudge (float delta)
 
 void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    // Only deliberate vertical scrolling moves a knob. Momentum (inertial)
+    // events and sideways swipes are ignored, and small deltas collect in an
+    // accumulator with a dead zone, so a brushed Magic Mouse or trackpad
+    // resting under the pointer does not nudge the value.
+    if (w.isInertial || w.deltaY == 0.0f || std::abs (w.deltaX) > std::abs (w.deltaY))
+        return;
+
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastWheelMs > 400)
+        wheelAccum = 0.0f;
+    lastWheelMs = now;
+
+    wheelAccum += w.deltaY * (w.isReversed ? -1.0f : 1.0f);
+    constexpr float deadZone = 0.06f;
+    if (std::abs (wheelAccum) < deadZone)
+        return;
+
     if (onGrab)
         onGrab();
-    const auto step = e.mods.isShiftDown() ? 0.002f : 0.01f;
-    const auto dir = (w.deltaY != 0.0f ? w.deltaY : w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
-    if (dir != 0.0f)
-        nudge (dir > 0 ? step : -step);
+    const auto scale = e.mods.isShiftDown() ? 0.02f : 0.1f;
+    nudge (wheelAccum * scale);
+    wheelAccum = 0.0f;
 }
 
 bool Knob::keyPressed (const juce::KeyPress& key)

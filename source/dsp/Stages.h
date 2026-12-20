@@ -158,6 +158,9 @@ class TruePeakLimiter
 {
 public:
     static constexpr double maxLookaheadMs = 5.0;
+    /** Release hold: the reduction is held this long past the window before it
+        releases, so it does not ripple between the peaks of low notes. */
+    static constexpr double maxHoldMs = 20.0;
 
     /** Samples (at the processing rate) the audio is delayed by. A whole
         number of base-rate samples. */
@@ -177,12 +180,14 @@ public:
         const auto size = (size_t) (totalDelay + 2);
         for (auto& b : audio)
             b.assign (size, 0.0);
-        held.assign ((size_t) maxWindow + 2, { 0, 1.0 });
+        maxHold = (int) std::ceil (maxHoldMs * 0.001 * rate);
+        held.assign ((size_t) (maxWindow + maxHold) + 2, { 0, 1.0 });
         average.assign ((size_t) maxWindow + 2, 1.0);
+        average2.assign ((size_t) maxWindow + 2, 1.0);
         gainDelay.assign ((size_t) maxWindow + 2, 1.0);
         plainDelay.assign ((size_t) detectorDelay + 2, 0.0);
         tpDelay.assign ((size_t) detectorDelay + 2, 0.0);
-        release.prepare (rate);
+        setRelease (40.0, 300.0);
         setWindow (1.5);
         reset();
     }
@@ -192,6 +197,7 @@ public:
         for (auto& b : audio)
             std::fill (b.begin(), b.end(), 0.0);
         std::fill (average.begin(), average.end(), 1.0);
+        std::fill (average2.begin(), average2.end(), 1.0);
         std::fill (gainDelay.begin(), gainDelay.end(), 1.0);
         std::fill (plainDelay.begin(), plainDelay.end(), 0.0);
         std::fill (tpDelay.begin(), tpDelay.end(), 0.0);
@@ -200,9 +206,10 @@ public:
         head = tail = 0;
         index = 0;
         audioPos = averagePos = gainPos = plainPos = 0;
-        sum = (double) window;
-        envelopeDb = 0.0;
-        release.reset();
+        sum = (double) box1;
+        sum2 = (double) box2;
+        averagePos = averagePos2 = 0;
+        envelopeDb = fastDb = floorDb = 0.0;
         reductionNow = 0.0;
     }
 
@@ -212,17 +219,32 @@ public:
         if (w != window)
         {
             window = w;
-            // Start the running average over (values outside the window are dropped).
-            std::fill (average.begin(), average.end(), lim::fromDb (-envelopeDb));
-            sum = window * lim::fromDb (-envelopeDb);
-            averagePos = 0;
+            // Two cascaded running averages (box1 + box2 - 1 == window) give a
+            // triangular, smooth gain ramp across the look-ahead. Restart both
+            // at the current gain.
+            box1 = (window + 1) / 2;
+            box2 = window - box1 + 1;
+            const auto g = lim::fromDb (-envelopeDb);
+            std::fill (average.begin(), average.end(), g);
+            std::fill (average2.begin(), average2.end(), g);
+            sum = box1 * g;
+            sum2 = box2 * g;
+            averagePos = averagePos2 = 0;
         }
     }
 
     void setCeiling (double db) noexcept { ceilingDb = db; }
     void setKnee (double db) noexcept { kneeDb = std::clamp (db, 0.0, 6.0); }
     void setTruePeak (bool on) noexcept { truePeak = on; }
-    void setRelease (double fastMs, double slowMs) noexcept { release.setTimes (fastMs, slowMs); }
+    /** Fast: the transient excess's release. Slow: the floor's release (its
+        attack is 1.5x slower, at least 50 ms, so it follows the average). */
+    void setRelease (double fastMs, double slowMs) noexcept
+    {
+        fastRelease = lim::coefficient (std::max (1.0, fastMs) * 0.001, rate);
+        floorRelease = lim::coefficient (std::max (1.0, slowMs) * 0.001, rate);
+        floorAttack = lim::coefficient (std::max (50.0, 1.5 * slowMs) * 0.001, rate);
+    }
+    void setHold (double ms) noexcept { hold = std::clamp ((int) std::lround (ms * 0.001 * rate), 0, maxHold); }
     void setEnabled (bool on) noexcept { enabled = on; }
 
     void process (double& left, double& right) noexcept
@@ -245,29 +267,42 @@ public:
             tail = (tail - 1 + cap) % cap;
         held[(size_t) tail] = { index, need };
         tail = (tail + 1) % cap;
-        while (held[(size_t) head].index <= index - window)
+        while (held[(size_t) head].index <= index - window - hold)
             head = (head + 1) % cap;
         const auto minimum = held[(size_t) head].gain;
         ++index;
 
-        // 2. release in dB (instant down)
+        // 2. two-stage release in dB (instant down). A slow floor follows the
+        // sustained reduction (smoothed attack, slow release); the transient
+        // excess above it releases fast, back down to the floor. Dense
+        // material sits on the floor instead of on its loudest peak, and only
+        // the small excess moves quickly.
         const auto minDb = -lim::toDb (minimum);   // reduction, positive
-        const auto coeff = release.next (envelopeDb);
-        envelopeDb = minDb >= envelopeDb ? minDb : minDb + coeff * (envelopeDb - minDb);
+        floorDb = minDb > floorDb ? minDb + floorAttack * (floorDb - minDb) : minDb + floorRelease * (floorDb - minDb);
+        fastDb = minDb >= fastDb ? minDb : std::max (minDb, minDb + fastRelease * (fastDb - minDb));
+        envelopeDb = std::max ({ minDb, fastDb, floorDb });
+        fastDb = std::max (fastDb, floorDb);
 
-        // 3. average over the window
+        // 3. smooth over the window: two cascaded running averages
         const auto g = lim::fromDb (-envelopeDb);
         sum += g - average[(size_t) averagePos];
         average[(size_t) averagePos] = g;
-        averagePos = (averagePos + 1) % window;
-        auto smooth = std::min (1.0, sum / window);
+        averagePos = (averagePos + 1) % box1;
+        const auto first = sum / box1;
+        sum2 += first - average2[(size_t) averagePos2];
+        average2[(size_t) averagePos2] = first;
+        averagePos2 = (averagePos2 + 1) % box2;
+        auto smooth = std::min (1.0, sum2 / box2);
         if ((index & 0x3fff) == 0)
         {
-            // Rebuild the running sum now and then (rounding drift).
-            double s = 0.0;
-            for (int i = 0; i < window; ++i)
-                s += average[(size_t) i];
-            sum = s;
+            // Rebuild the running sums now and then (rounding drift).
+            double s1 = 0.0, s2 = 0.0;
+            for (int i = 0; i < box1; ++i)
+                s1 += average[(size_t) i];
+            for (int i = 0; i < box2; ++i)
+                s2 += average2[(size_t) i];
+            sum = s1;
+            sum2 = s2;
         }
 
         // The average covers the detector slot (window - 1) samples ago; delay it so it lands on
@@ -312,16 +347,15 @@ private:
 
     struct Held { long long index; double gain; };
 
-    double rate = 48000.0, ceilingDb = -1.0, kneeDb = 0.0, sum = 1.0, envelopeDb = 0.0, reductionNow = 0.0;
+    double rate = 48000.0, ceilingDb = -1.0, kneeDb = 0.0, sum = 1.0, sum2 = 1.0, envelopeDb = 0.0, fastDb = 0.0, floorDb = 0.0, fastRelease = 0.0, floorRelease = 0.0, floorAttack = 0.0, reductionNow = 0.0;
     bool truePeak = true, enabled = true;
-    int maxWindow = 1, window = 0, detectorDelay = 4, totalDelay = 1;
-    int head = 0, tail = 0, audioPos = 0, averagePos = 0, gainPos = 0, plainPos = 0;
+    int maxWindow = 1, maxHold = 0, hold = 0, window = 0, box1 = 1, box2 = 1, detectorDelay = 4, totalDelay = 1;
+    int head = 0, tail = 0, audioPos = 0, averagePos = 0, averagePos2 = 0, gainPos = 0, plainPos = 0;
     long long index = 0;
     std::array<std::vector<double>, 2> audio;
     std::vector<Held> held;
-    std::vector<double> average, gainDelay, plainDelay, tpDelay;
+    std::vector<double> average, average2, gainDelay, plainDelay, tpDelay;
     std::array<TruePeakDetector, 2> detectors;
-    ProgramRelease release;
 };
 
 } // namespace apx::dsp

@@ -62,6 +62,8 @@ private:
     bool editingSide() const;
     Binding& target();
     void nudge (float deltaNormalised);
+    float wheelAccum = 0.0f;
+    juce::uint32 lastWheelMs = 0;
     void valueChanged (juce::Value&) override { repaint(); }
     void paintRing (juce::Graphics&, juce::Rectangle<float> k, float t) const;
     void paintBody (juce::Graphics&, juce::Rectangle<float> k, float t) const;

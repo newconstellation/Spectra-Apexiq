@@ -26,7 +26,8 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     : AudioProcessorEditor (p), processor (p)
 {
     using R = Knob::Ring;
-    const int top = 236;
+    const int top = 56 + meterHeight + 12;
+    history.resize ((size_t) historyLength);
 
     // Header
     addSwitch (ids::oversampling, { "1x", "2x", "4x", "8x" }, 34, { 690, 13 });
@@ -103,7 +104,7 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     resetButton = std::make_unique<HeaderButton> ("Reset", [this] { processor.resetLoudness(); });
     resetButton->setTooltip ("Reset the integrated loudness, range, true-peak max and overs");
     addAndMakeVisible (*resetButton);
-    resetButton->setBounds (meterArea.getRight() - 300, meterArea.getY() + 136, 56, 22);
+    resetButton->setBounds (meterArea.getX() + 872, meterArea.getBottom() - 30, 56, 22);
 
     setSize (width, height);
     startTimerHz (30);
@@ -153,6 +154,32 @@ Switch& ApexiqEditor::addSwitch (const char* id, juce::StringArray labels, int b
 void ApexiqEditor::timerCallback()
 {
     const auto m = processor.takeMeters();
+    {
+        std::array<ApexiqProcessor::HistoryPoint, 256> fresh;
+        const auto got = processor.readHistory (fresh.data(), (int) fresh.size());
+        if (got > 0)
+        {
+            const auto keep = (size_t) juce::jmin (got, historyLength);
+            std::move (history.begin() + (std::ptrdiff_t) keep, history.end(), history.begin());
+            std::copy (fresh.begin() + (got - (int) keep), fresh.begin() + got, history.end() - (std::ptrdiff_t) keep);
+        }
+    }
+    const auto ceilingNow = (float) processor.apvts.getRawParameterValue (ids::ceiling)->load();
+    const std::array<float, 2> peaks { juce::Decibels::gainToDecibels (juce::jmax (m.in[0], m.in[1]), -120.0f),
+                                       juce::Decibels::gainToDecibels (juce::jmax (m.out[0], m.out[1]), -120.0f) };
+    for (size_t k = 0; k < 2; ++k)
+    {
+        holdDb[k] = juce::jmax (holdDb[k], peaks[k]);
+        // IN: driven over full scale. OUT: over the ceiling (a true over) or full scale.
+        const auto limit = k == 0 ? 0.0f : juce::jmin (0.0f, ceilingNow + 0.05f);
+        if (peaks[k] > limit)
+        {
+            overFrames[k] = 60;   // 2 s at 30 Hz
+            overLatched[k] = true;
+        }
+        else if (overFrames[k] > 0)
+            --overFrames[k];
+    }
     for (size_t c = 0; c < 2; ++c)
     {
         inDb[c] = decay (inDb[c], juce::Decibels::gainToDecibels (m.in[c], -90.0f), 0.08f);
@@ -219,12 +246,52 @@ void ApexiqEditor::paint (juce::Graphics& g)
     // Captions for the switch rows that have none
     g.setColour (colours::inkDim);
     g.setFont (fonts::legend (10.0f));
-    const int row2 = 236 + 218;
+    const int row2 = 56 + meterHeight + 12 + 218;
     drawSpaced (g, "TARGET", { 1000.0f, (float) row2 + 136.0f, 150.0f, 14.0f }, juce::Justification::centredLeft, 0.14f);
     drawSpaced (g, "DITHER", { 1100.0f, (float) row2 + 204.0f, 60.0f, 14.0f }, juce::Justification::centredLeft, 0.14f);
     drawSpaced (g, "BAND SOLO", { 24.0f, (float) row2 + 244.0f, 90.0f, 14.0f }, juce::Justification::centredLeft, 0.14f);
 
     paintMeters (g);
+}
+
+void ApexiqEditor::mouseDown (const juce::MouseEvent& e)
+{
+    // Click an IN/OUT peak readout (or its light) to clear the hold and the OVER light.
+    const auto p = e.position;
+    for (size_t k = 0; k < 2; ++k)
+        if ((k == 0 ? inReadout : outReadout).expanded (4.0f, 4.0f).contains (p))
+        {
+            holdDb[k] = -120.0f;
+            overLatched[k] = false;
+            overFrames[k] = 0;
+            repaint (meterArea);
+        }
+}
+
+namespace
+{
+    /** Level bar with colour zones: green, yellow from `warnDb`, red from `overDb`. */
+    void zonedBar (juce::Graphics& g, juce::Rectangle<float> r, float db, float lo, float hi, float warnDb, float overDb)
+    {
+        g.setColour (juce::Colour (0xff0f1114));
+        g.fillRect (r);
+        auto y = [&] (float d) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, (d - lo) / (hi - lo)); };
+        const auto top = y (db);
+        const std::array<std::tuple<float, float, juce::Colour>, 3> zones { {
+            { lo, warnDb, juce::Colour (0xff6fcf86) }, { warnDb, overDb, juce::Colour (0xffe8c547) }, { overDb, hi, juce::Colour (0xffe5484d) } } };
+        for (const auto& [a, b, c] : zones)
+        {
+            // dim backing so the zones read even when silent
+            g.setColour (c.withAlpha (0.10f));
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (r.getX(), y (b), r.getRight(), y (a)));
+            const auto zt = juce::jmax (top, y (b)), zb = y (a);
+            if (zt < zb)
+            {
+                g.setColour (c);
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (r.getX(), zt, r.getRight(), zb));
+            }
+        }
+    }
 }
 
 void ApexiqEditor::paintMeters (juce::Graphics& g)
@@ -233,88 +300,129 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
     g.setColour (colours::screen);
     g.fillRoundedRectangle (area, 6.0f);
 
-    // Level bars: In and Out, -30..0 dBFS
-    auto bar = [&g] (juce::Rectangle<float> r, float db, juce::Colour c, float lo, float hi, bool fromTop)
+    // GR bars, 0..12 dB down from the top
+    auto grBar = [&g] (juce::Rectangle<float> r, float db, juce::Colour c, float hi)
     {
         g.setColour (juce::Colour (0xff0f1114));
         g.fillRect (r);
-        const auto t = juce::jlimit (0.0f, 1.0f, (db - lo) / (hi - lo));
         g.setColour (c);
-        if (fromTop)
-            g.fillRect (r.withHeight (r.getHeight() * t));
-        else
-            g.fillRect (r.withTrimmedTop (r.getHeight() * (1.0f - t)));
+        g.fillRect (r.withHeight (r.getHeight() * juce::jlimit (0.0f, 1.0f, db / hi)));
     };
-    const auto meterH = area.getHeight() - 40.0f;
-    const auto y0 = area.getY() + 20.0f;
-    g.setFont (fonts::legend (10.0f));
+    const auto y0 = area.getY() + 44.0f;
+    const auto meterH = area.getBottom() - 24.0f - y0;
     auto caption = [&g] (const juce::String& s, float x, float y, float w, juce::Colour c = colours::inkDim)
     {
         g.setColour (c);
         drawSpaced (g, s, { x, y, w, 14.0f }, juce::Justification::centred, 0.1f);
     };
+    const auto ceilingDb = (float) processor.apvts.getRawParameterValue (ids::ceiling)->load();
+
+    // IN / OUT: -36..+6 dBFS, zones, OVER light and peak hold above.
+    constexpr float lvLo = -36.0f, lvHi = 6.0f;
+    auto levelMeter = [&] (float x, size_t k, const std::array<float, 2>& db, const char* name)
+    {
+        const auto warn = k == 0 ? -12.0f : ceilingDb - 3.0f;
+        const auto over = k == 0 ? 0.0f : juce::jmin (0.0f, ceilingDb + 0.05f);
+        for (size_t c = 0; c < 2; ++c)
+            zonedBar (g, { x + (float) c * 12.0f, y0, 10.0f, meterH }, db[c], lvLo, lvHi, warn, over);
+        // 0 dBFS tick and (OUT) the ceiling
+        auto yv = [&] (float d) { return y0 + meterH * (1.0f - juce::jlimit (0.0f, 1.0f, (d - lvLo) / (lvHi - lvLo))); };
+        g.setColour (colours::ink.withAlpha (0.6f));
+        g.fillRect (x - 3.0f, std::round (yv (0.0f)), 28.0f, 1.0f);
+        if (k == 1)
+        {
+            g.setColour (colours::mid);
+            g.fillRect (x - 3.0f, std::round (yv (ceilingDb)), 28.0f, 1.0f);
+        }
+        // OVER light
+        const bool lit = overFrames[k] > 0 || overLatched[k];
+        const juce::Rectangle<float> led { x - 2.0f, area.getY() + 8.0f, 26.0f, 12.0f };
+        g.setColour (lit ? juce::Colour (0xffff3b3f) : juce::Colour (0xff3a1416));
+        g.fillRoundedRectangle (led, 2.0f);
+        g.setColour (lit ? juce::Colours::white : colours::inkDim.withAlpha (0.6f));
+        g.setFont (fonts::legendBold (8.5f));
+        g.drawText ("OVER", led, juce::Justification::centred, false);
+        // peak hold readout
+        const juce::Rectangle<float> rd { x - 8.0f, area.getY() + 22.0f, 38.0f, 14.0f };
+        (k == 0 ? inReadout : outReadout) = rd.getUnion (led);
+        g.setFont (fonts::mono (10.0f));
+        g.setColour (holdDb[k] > over ? juce::Colour (0xffff5a5e) : colours::ink);
+        g.drawText (holdDb[k] < -100.0f ? juce::String ("-") : formatDb (holdDb[k]), rd, juce::Justification::centred, false);
+        caption (name, x - 4.0f, y0 + meterH + 4.0f, 30.0f);
+    };
 
     float x = area.getX() + 14.0f;
-    for (size_t c = 0; c < 2; ++c)
-        bar ({ x + (float) c * 12.0f, y0, 10.0f, meterH }, inDb[c], juce::Colour (0xff7fd08f), -30.0f, 0.0f, false);
-    caption ("IN", x - 4.0f, y0 + meterH + 3.0f, 30.0f);
-    x += 46.0f;
+    levelMeter (x, 0, inDb, "IN");
+    x += 48.0f;
 
-    // Stage GR, 0..12 dB down from the top
+    // History
+    const juce::Rectangle<float> hist { x, area.getY() + 8.0f, 540.0f, area.getHeight() - 16.0f };
+    paintHistory (g, hist);
+    x = hist.getRight() + 18.0f;
+
+    // Stage GR
+    g.setFont (fonts::legend (10.0f));
     const std::array<std::pair<const char*, juce::Colour>, 3> stages { { { "CLIP", colours::amber }, { "MB", colours::stage1 }, { "TP", colours::mid } } };
     const std::array<float, 3> grs { clipDb, mbDb, tpDb };
     for (size_t i = 0; i < 3; ++i)
     {
-        bar ({ x, y0, 22.0f, meterH }, grs[i], stages[i].second, 0.0f, 12.0f, true);
+        grBar ({ x, y0, 22.0f, meterH }, grs[i], stages[i].second, 12.0f);
         caption (stages[i].first, x - 8.0f, y0 - 16.0f, 38.0f);
         g.setFont (fonts::mono (10.0f));
-        caption (juce::String (-grs[i], 1), x - 10.0f, y0 + meterH + 3.0f, 42.0f, colours::ink);
+        caption (juce::String (-grs[i], 1), x - 10.0f, y0 + meterH + 4.0f, 42.0f, colours::ink);
         g.setFont (fonts::legend (10.0f));
-        x += 34.0f;
+        x += 32.0f;
     }
-    x += 10.0f;
+    x += 6.0f;
     const char* bandCaps[] { "LO", "LM", "HM", "HI" };
     for (size_t b = 0; b < 4; ++b)
     {
-        bar ({ x, y0, 14.0f, meterH }, bandDb[b], colours::stage1.withAlpha (0.8f), 0.0f, 12.0f, true);
+        grBar ({ x, y0, 14.0f, meterH }, bandDb[b], colours::stage1.withAlpha (0.8f), 12.0f);
         caption (bandCaps[b], x - 8.0f, y0 - 16.0f, 30.0f);
-        x += 22.0f;
+        x += 20.0f;
     }
-    x += 10.0f;
-    bar ({ x, y0, 14.0f, meterH }, guard * 100.0f, colours::lift, 0.0f, 100.0f, false);
-    caption ("GUARD", x - 14.0f, y0 - 16.0f, 42.0f);
-    x += 40.0f;
+    x += 6.0f;
+    {
+        const juce::Rectangle<float> r { x, y0, 14.0f, meterH };
+        g.setColour (juce::Colour (0xff0f1114));
+        g.fillRect (r);
+        g.setColour (colours::lift);
+        g.fillRect (r.withTrimmedTop (r.getHeight() * (1.0f - juce::jlimit (0.0f, 1.0f, guard))));
+        caption ("GUARD", x - 14.0f, y0 - 16.0f, 42.0f);
+    }
+    x += 30.0f;
 
-    // Loudness readout
-    const auto lx = x + 10.0f;
+    // Loudness column
+    const auto lx = x;
+    const auto ox = area.getRight() - 46.0f;
+    const auto lw = ox - 10.0f - lx;
     g.setColour (colours::inkDim);
     g.setFont (fonts::legend (10.0f));
-    drawSpaced (g, "LOUDNESS", { lx, area.getY() + 8.0f, 120.0f, 14.0f }, juce::Justification::centredLeft, 0.16f);
+    drawSpaced (g, "LOUDNESS", { lx, area.getY() + 8.0f, lw, 14.0f }, juce::Justification::centredLeft, 0.16f);
     g.setColour (juce::Colour (0xffe9eef4));
-    g.setFont (fonts::mono (34.0f));
-    g.drawText (lufsText (shortTerm), juce::Rectangle<float> (lx, area.getY() + 24.0f, 150.0f, 40.0f), juce::Justification::centredLeft);
+    g.setFont (fonts::mono (32.0f));
+    g.drawText (lufsText (shortTerm), juce::Rectangle<float> (lx, area.getY() + 22.0f, lw, 38.0f), juce::Justification::centredLeft);
     g.setColour (colours::inkDim);
     g.setFont (fonts::legend (10.0f));
-    drawSpaced (g, "LUFS SHORT-TERM", { lx, area.getY() + 64.0f, 150.0f, 14.0f }, juce::Justification::centredLeft, 0.1f);
+    drawSpaced (g, "LUFS SHORT-TERM", { lx, area.getY() + 60.0f, lw, 14.0f }, juce::Justification::centredLeft, 0.1f);
 
-    const auto ceilingDb = (float) processor.apvts.getRawParameterValue (ids::ceiling)->load();
     const std::array<std::pair<juce::String, juce::String>, 6> rows { {
         { "MOMENTARY", lufsText (momentary) }, { "INTEGRATED", lufsText (integrated) }, { "RANGE", juce::String (range, 1) + " LU" },
         { "TRUE PEAK", truePeakMax < -100.0f ? juce::String ("-") : formatDb (truePeakMax) }, { "PLR", integrated < -69.0f ? juce::String ("-") : juce::String (truePeakMax - integrated, 1) },
         { "OVERS", juce::String (overs) } } };
     for (size_t i = 0; i < rows.size(); ++i)
     {
-        const auto cx = lx + 170.0f + (float) (i / 3) * 150.0f, cy = area.getY() + 24.0f + (float) (i % 3) * 18.0f;
+        const auto cy = area.getY() + 80.0f + (float) i * 15.0f;
         g.setColour (colours::inkDim);
         g.setFont (fonts::legend (10.0f));
-        drawSpaced (g, rows[i].first, { cx, cy, 80.0f, 14.0f }, juce::Justification::centredLeft, 0.1f);
+        drawSpaced (g, rows[i].first, { lx, cy, 90.0f, 14.0f }, juce::Justification::centredLeft, 0.1f);
         const bool warn = (i == 3 && truePeakMax > ceilingDb + 0.05f) || (i == 5 && overs > 0);
         g.setColour (warn ? colours::cut : colours::ink);
         g.setFont (fonts::mono (11.5f));
-        g.drawText (rows[i].second, juce::Rectangle<float> (cx + 70.0f, cy, 60.0f, 14.0f), juce::Justification::centredRight);
+        g.drawText (rows[i].second, juce::Rectangle<float> (lx + 90.0f, cy, lw - 90.0f, 14.0f), juce::Justification::centredRight);
     }
 
-    // Target line
+    // Target note
     const auto targetIndex = juce::roundToInt (processor.apvts.getRawParameterValue (ids::target)->load());
     const auto& target = loudnessTarget (targetIndex);
     double targetLufs = target.lufs;
@@ -339,22 +447,130 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
             note = juce::String (-d, 1) + " LU under " + who + ".";
     }
     g.setColour (colours::ink);
-    g.setFont (fonts::legend (12.5f));
-    g.drawText (note, juce::Rectangle<float> (lx, area.getY() + 96.0f, area.getRight() - lx - 70.0f, 18.0f), juce::Justification::centredLeft);
+    g.setFont (fonts::legend (11.5f));
+    g.drawFittedText (note, juce::Rectangle<float> (lx, area.getY() + 174.0f, lw, 32.0f).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
     g.setColour (colours::inkDim);
-    g.setFont (fonts::legend (11.0f));
+    g.setFont (fonts::legend (10.5f));
     const bool matching = processor.apvts.getRawParameterValue (ids::match)->load() > 0.5f;
-    g.drawText (matching ? "Match on: Bypass plays " + formatDb (matchDb) + " dB (the processed loudness)" : "Match off: Bypass plays the raw input",
-                juce::Rectangle<float> (lx, area.getY() + 116.0f, area.getRight() - lx - 70.0f, 16.0f), juce::Justification::centredLeft);
+    g.drawFittedText (matching ? "Match on: Bypass plays " + formatDb (matchDb) + " dB" : "Match off: Bypass plays the raw input",
+                      juce::Rectangle<float> (lx, area.getY() + 208.0f, lw, 30.0f).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
 
     // Out
-    const auto ox = area.getRight() - 46.0f;
-    for (size_t c = 0; c < 2; ++c)
-        bar ({ ox + (float) c * 12.0f, y0, 10.0f, meterH }, outDb[c], juce::Colour (0xff7fd08f), -30.0f, 0.0f, false);
-    const auto cy = y0 + meterH * (1.0f - juce::jlimit (0.0f, 1.0f, (ceilingDb + 30.0f) / 30.0f));
-    g.setColour (colours::mid);
-    g.fillRect (ox - 3.0f, cy, 28.0f, 1.0f);
-    caption ("OUT", ox - 4.0f, y0 + meterH + 3.0f, 30.0f);
+    levelMeter (ox, 1, outDb, "OUT");
+}
+
+void ApexiqEditor::paintHistory (juce::Graphics& g, juce::Rectangle<float> b)
+{
+    // 6 s scrolling right to left. Lower part: input level (grey fill, after
+    // Input gain) and output (white line), dBFS, with 0 dBFS and the ceiling.
+    // Upper part: gain reduction hanging from the zero line, clipper on top,
+    // multiband under it, true-peak under that; guard ticks along the top.
+    g.setColour (juce::Colour (0xff0d0f12));
+    g.fillRoundedRectangle (b, 4.0f);
+    g.setColour (colours::inkDim);
+    g.setFont (fonts::legend (10.0f));
+    drawSpaced (g, "LEVEL + GAIN REDUCTION HISTORY", b.reduced (8.0f, 3.0f).withHeight (14.0f), juce::Justification::centredLeft, 0.14f);
+    // legend
+    {
+        float lxp = b.getRight() - 8.0f;
+        const std::array<std::pair<const char*, juce::Colour>, 4> keys { { { "TP", colours::mid }, { "MB", colours::stage1 }, { "CLIP", colours::amber }, { "OUT", juce::Colour (0xffeef2f6) } } };
+        g.setFont (fonts::legend (9.5f));
+        for (const auto& [name, c] : keys)
+        {
+            const auto w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), name) + 16.0f;
+            lxp -= w;
+            g.setColour (c);
+            g.fillRect (lxp, b.getY() + 8.0f, 8.0f, 4.0f);
+            g.setColour (colours::inkDim);
+            g.drawText (name, juce::Rectangle<float> (lxp + 10.0f, b.getY() + 3.0f, w - 10.0f, 14.0f), juce::Justification::centredLeft, false);
+        }
+    }
+
+    const auto W = b.getWidth() - 34.0f;
+    const auto top = b.getY() + 24.0f, gBot = top + (b.getHeight() - 34.0f) * 0.38f, lTop = gBot + 10.0f, bot = b.getBottom() - 8.0f;
+    constexpr float grMax = 12.0f, lvLo = -36.0f, lvHi = 6.0f;
+    auto yG = [&] (float gr) { return top + juce::jlimit (0.0f, grMax, gr) / grMax * (gBot - top); };
+    auto yL = [&] (float db) { return lTop + (lvHi - juce::jlimit (lvLo, lvHi, db)) / (lvHi - lvLo) * (bot - lTop); };
+    const auto x0 = b.getX();
+
+    g.setFont (fonts::mono (9.5f));
+    for (float gr : { 0.0f, 6.0f, 12.0f })
+    {
+        const auto y = std::round (yG (gr)) + 0.5f;
+        g.setColour (colours::ink.withAlpha (gr == 0.0f ? 0.18f : 0.06f));
+        g.fillRect (x0, y - 0.5f, W, 1.0f);
+        g.setColour (colours::ink.withAlpha (0.4f));
+        g.drawText (gr == 0.0f ? juce::String ("0") : "-" + juce::String (gr, 0), juce::Rectangle<float> (x0 + W + 2.0f, y - 6.0f, 30.0f, 12.0f), juce::Justification::centredLeft, false);
+    }
+    for (float d : { 0.0f, -12.0f, -24.0f, -36.0f })
+    {
+        const auto y = std::round (yL (d)) + 0.5f;
+        g.setColour (d == 0.0f ? juce::Colour (0x66e5484d) : colours::ink.withAlpha (0.06f));
+        g.fillRect (x0, y - 0.5f, W, 1.0f);
+        g.setColour (d == 0.0f ? juce::Colour (0xffe5484d) : colours::ink.withAlpha (0.4f));
+        g.drawText (d == 0.0f ? juce::String ("0") : juce::String (d, 0), juce::Rectangle<float> (x0 + W + 2.0f, y - 6.0f, 30.0f, 12.0f), juce::Justification::centredLeft, false);
+    }
+
+    const auto n = (int) history.size();
+    const auto dx = W / (float) (n - 1);
+    auto X = [&] (int i) { return x0 + (float) i * dx; };
+    {
+        juce::Graphics::ScopedSaveState save (g);
+        g.reduceClipRegion (juce::Rectangle<float> (x0, lTop - 2.0f, W, bot - lTop + 4.0f).toNearestInt());
+        juce::Path fill;
+        fill.startNewSubPath (X (0), bot + 4.0f);
+        for (int i = 0; i < n; ++i)
+            fill.lineTo (X (i), yL (history[(size_t) i].inDb));
+        fill.lineTo (X (n - 1), bot + 4.0f);
+        fill.closeSubPath();
+        g.setColour (colours::ink.withAlpha (0.22f));
+        g.fillPath (fill);
+        // input over full scale, in red
+        for (int i = 0; i < n; ++i)
+            if (history[(size_t) i].inDb > 0.0f)
+            {
+                g.setColour (juce::Colour (0xb0e5484d));
+                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (X (i) - dx * 0.5f, yL (history[(size_t) i].inDb), X (i) + dx * 0.5f, yL (0.0f)));
+            }
+        // ceiling
+        const auto ceilingDb = (float) processor.apvts.getRawParameterValue (ids::ceiling)->load();
+        g.setColour (colours::mid.withAlpha (0.7f));
+        const float dashes[] { 4.0f, 4.0f };
+        g.drawDashedLine ({ x0, yL (ceilingDb), x0 + W, yL (ceilingDb) }, dashes, 2, 1.0f);
+        juce::Path out;
+        for (int i = 0; i < n; ++i)
+            i == 0 ? out.startNewSubPath (X (i), yL (history[(size_t) i].outDb)) : out.lineTo (X (i), yL (history[(size_t) i].outDb));
+        g.setColour (juce::Colour (0xffeef2f6));
+        g.strokePath (out, juce::PathStrokeType (1.4f));
+    }
+
+    // Stacked GR: clip from 0, MB under it, TP under that.
+    auto stacked = [&] (auto lowerOf, auto upperOf, juce::Colour c)
+    {
+        juce::Path area;
+        for (int i = 0; i < n; ++i)
+        {
+            const juce::Point<float> pt { X (i), yG (upperOf (history[(size_t) i])) };
+            i == 0 ? area.startNewSubPath (pt) : area.lineTo (pt);
+        }
+        for (int i = n - 1; i >= 0; --i)
+            area.lineTo (X (i), yG (lowerOf (history[(size_t) i])));
+        area.closeSubPath();
+        g.setColour (c.withAlpha (0.75f));
+        g.fillPath (area);
+    };
+    using HP = ApexiqProcessor::HistoryPoint;
+    stacked ([] (const HP&) { return 0.0f; }, [] (const HP& h) { return h.clipDb; }, colours::amber);
+    stacked ([] (const HP& h) { return h.clipDb; }, [] (const HP& h) { return h.clipDb + h.multibandDb; }, colours::stage1);
+    stacked ([] (const HP& h) { return h.clipDb + h.multibandDb; }, [] (const HP& h) { return h.clipDb + h.multibandDb + h.truePeakDb; }, colours::mid);
+
+    // Guard ticks just under the title
+    for (int i = 0; i < n; ++i)
+        if (history[(size_t) i].guard > 0.2f)
+        {
+            g.setColour (colours::lift.withAlpha (juce::jlimit (0.3f, 1.0f, history[(size_t) i].guard)));
+            g.fillRect (X (i) - dx * 0.5f, top - 6.0f, juce::jmax (1.0f, dx), 3.0f);
+        }
 }
 
 } // namespace apx

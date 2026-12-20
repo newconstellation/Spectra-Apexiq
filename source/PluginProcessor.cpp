@@ -292,6 +292,7 @@ void ApexiqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         storeMax (outPeak[1], stereo ? peakOf (right, n) : peakOf (left, n));
 
         const auto m = engine.takeMeters();
+        addHistory (n, juce::jmax (inL, inR), juce::jmax (peakOf (left, n), stereo ? peakOf (right, n) : 0.0f), m);
         storeMax (clipMeter, (float) m.clip);
         storeMax (multibandMeter, (float) m.multiband);
         storeMax (truePeakMeter, (float) m.truePeak);
@@ -312,6 +313,39 @@ void ApexiqProcessor::meterBypassed (const juce::AudioBuffer<float>& buffer, int
     storeMax (inPeak[1], pr);
     storeMax (outPeak[0], pl);
     storeMax (outPeak[1], pr);
+    addHistory (n, juce::jmax (pl, pr), juce::jmax (pl, pr), {});
+}
+
+void ApexiqProcessor::addHistory (int numSamples, float inMax, float outMax, const dsp::LimiterEngine::Meters& m) noexcept
+{
+    auto& a = historyAccumulator;
+    const auto toDb = [] (float x) { return juce::Decibels::gainToDecibels (x, -120.0f); };
+    a.inDb = juce::jmax (a.inDb, toDb (inMax));
+    a.outDb = juce::jmax (a.outDb, toDb (outMax));
+    a.clipDb = juce::jmax (a.clipDb, (float) m.clip);
+    a.multibandDb = juce::jmax (a.multibandDb, (float) m.multiband);
+    a.truePeakDb = juce::jmax (a.truePeakDb, (float) m.truePeak);
+    a.guard = juce::jmax (a.guard, (float) m.guard);
+    if (historyCountdown <= 0)
+        historyCountdown = juce::jmax (1, juce::roundToInt (historyStepSeconds * currentSampleRate));
+    historyCountdown -= numSamples;
+    if (historyCountdown > 0)
+        return;
+    const auto scope = historyFifo.write (1);   // full (editor closed): the point is dropped
+    if (scope.blockSize1 > 0)
+        historyBuffer[(size_t) scope.startIndex1] = a;
+    a = {};
+}
+
+int ApexiqProcessor::readHistory (HistoryPoint* dest, int max) noexcept
+{
+    const auto scope = historyFifo.read (juce::jmin (max, historyFifo.getNumReady()));
+    int n = 0;
+    for (int i = 0; i < scope.blockSize1; ++i)
+        dest[n++] = historyBuffer[(size_t) (scope.startIndex1 + i)];
+    for (int i = 0; i < scope.blockSize2; ++i)
+        dest[n++] = historyBuffer[(size_t) (scope.startIndex2 + i)];
+    return n;
 }
 
 void ApexiqProcessor::processWet (float* left, float* right, int numSamples) noexcept

@@ -62,6 +62,18 @@ public:
     };
     Meters takeMeters() noexcept;
 
+    /** The level and gain-reduction history: one point per 10 ms, written by
+        the audio thread into a lock-free queue, read by the editor. */
+    struct HistoryPoint
+    {
+        float inDb = -120.0f, outDb = -120.0f;                  // peak over the step (driven input, output)
+        float clipDb = 0.0f, multibandDb = 0.0f, truePeakDb = 0.0f;   // largest reduction over the step
+        float guard = 0.0f;                                     // 0..1
+    };
+    static constexpr double historyStepSeconds = 0.01;
+    /** Copies up to `max` new points, oldest first; returns how many. */
+    int readHistory (HistoryPoint* dest, int max) noexcept;
+
     /** The output's loudness (what leaves the plugin). */
     const dsp::LoudnessMeter& loudness() const noexcept { return outputLoudness; }
     void resetLoudness() noexcept { outputLoudness.requestReset(); }
@@ -74,6 +86,7 @@ private:
     void processWet (float* left, float* right, int numSamples) noexcept;
     void resetProcessingPath() noexcept;
     void meterBypassed (const juce::AudioBuffer<float>&, int numChannels, int n) noexcept;
+    void addHistory (int numSamples, float inMax, float outMax, const dsp::LimiterEngine::Meters&) noexcept;
 
     std::atomic<float>* param (const char* id) const { return apvts.getRawParameterValue (id); }
     bool on (const char* id) const noexcept { return param (id)->load() > 0.5f; }
@@ -103,6 +116,12 @@ private:
     std::array<std::atomic<float>, 2> inPeak {}, outPeak {};
     std::atomic<float> clipMeter { 0.0f }, multibandMeter { 0.0f }, truePeakMeter { 0.0f }, guardMeter { 0.0f };
     std::array<std::atomic<float>, 4> bandMeters {};
+
+    static constexpr int historyCapacity = 1024;
+    std::array<HistoryPoint, historyCapacity> historyBuffer {};
+    juce::AbstractFifo historyFifo { historyCapacity };
+    HistoryPoint historyAccumulator;
+    int historyCountdown = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ApexiqProcessor)
 };
