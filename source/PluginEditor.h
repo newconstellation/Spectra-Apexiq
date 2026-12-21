@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "ui/Controls.h"
+#include "ui/LoudnessRadar.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -29,10 +30,12 @@ public:
     struct Placed { juce::Component* component; juce::String paramId; };
     const std::vector<Placed>& controls() const noexcept { return placed; }
     void timerCallbackForTests() { timerCallback(); }
-    void setRadarForTests (bool on) { radarMode = on; }
+    void setRadarForTests (bool on) { setRadarMode (on); }
 
 private:
     void timerCallback() override;
+    /** Greys out the controls that do nothing in the current setup. */
+    void updateEnabled();
 
     struct Group { juce::String title; juce::Rectangle<int> area; bool copper = false; };
 
@@ -47,9 +50,10 @@ private:
     std::vector<Group> groups;
     std::unique_ptr<ui::HeaderButton> resetButton, viewButton;
     bool radarMode = false;
-    std::vector<float> radar;   // short-term LUFS, 10 a second, one minute
-    int radarPos = 0, radarTick = 0;
-    void paintRadar (juce::Graphics&, juce::Rectangle<float>, float targetLufs, bool hasTarget);
+    std::unique_ptr<ui::LoudnessRadar> radarView;   // the Prism radar
+    std::vector<float> radarPoints;                  // read buffer for the processor's loudness history
+    void setRadarMode (bool on);
+    void updateRadar();
 
     // Meter state (decaying displays)
     std::array<float, 2> inDb { -90.0f, -90.0f }, outDb { -90.0f, -90.0f };
@@ -63,6 +67,8 @@ private:
     static constexpr int historyLength = 600;   // 6 s at 10 ms a point
     std::vector<ApexiqProcessor::HistoryPoint> history;
     std::array<float, 2> holdDb { -120.0f, -120.0f };   // in, out: highest since the last click
+    std::array<std::array<float, 2>, 2> chanHoldDb {{ { -90.0f, -90.0f }, { -90.0f, -90.0f } }};   // [in/out][channel], falling peak hold
+    std::array<std::array<int, 2>, 2> chanHoldFrames {};
     std::array<int, 2> overFrames { 0, 0 };             // frames an OVER light stays lit
     std::array<bool, 2> overLatched { false, false };   // lit until clicked
     juce::Rectangle<float> inReadout, outReadout;

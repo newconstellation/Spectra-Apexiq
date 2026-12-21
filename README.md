@@ -8,7 +8,7 @@ instead of ducking the mix, and loudness metering against streaming targets.
 Part of the SPECTRA plugin family (HARMONIQ, TRANSMORPHIQ, DYNAMIQ). Design:
 the APEXIQ GUI mockup (project files, `mockups/apexiq-mockup.html`).
 
-## Status: test prototype (v0.0.6)
+## Status: test prototype (v0.0.7)
 
 The full sound engine with a plain panel that shows every control, for
 listening tests. v0.0.2 answers the first listen: cleaner true-peak and
@@ -21,10 +21,13 @@ Threshold knob and a dynamic-filter gain path, so the multiband can take
 over from the true-peak stage without lifting peaks. v0.0.6: dB scales on
 the IN/OUT and gain-reduction meters, a Radar view for the loudness panel
 (short-term loudness, one turn a minute, rings around the target), and the
-Front section is now called Drive. The designed panel from the mockup, presets and A/B come
+Front section is now called Drive. v0.0.7 is a DSP audit for smooth,
+transparent limiting (see "v0.0.7 audit" below), the Prism meter's loudness
+radar, LED IN/OUT meters with per-channel peak hold, Side offset in dB, and
+controls that do nothing in the current setup greyed out. The designed panel from the mockup, presets and A/B come
 after the listening round.
 
-![Editor](docs/editor-v0.0.6.png)
+![Editor](docs/editor-v0.0.7.png)
 
 ### Signal flow
 
@@ -41,24 +44,31 @@ after the listening round.
   at its input level as Drive rises; off, Drive adds its own dB). Stereo or Mid/Side, as Processing.
 - **Clipper**: instant soft clip on Left/Right, for transients only. It
   starts 3 dB over the ceiling less Drive (default 1 dB, so 2 dB over), but
-  never below a slow peak follower of the programme (20 ms up, 300 ms down)
-  plus 4 dB (less a quarter of Drive and the guard), so sustained level and
-  bass go to the limiters. Knee hard..soft; shapes Smooth, Hard, Warm.
+  never below the programme level (peak held 12 ms, then 20 ms up / 300 ms
+  down) plus 1.5 dB (less a quarter of Drive and the guard), so sustained
+  level and bass go to the limiters. Knee 0.5..6 dB (where the round-off
+  starts under the threshold, default 3; quintic, smooth to the curvature);
+  shapes Smooth, Hard, Warm.
 - **Multiband**: four Linkwitz-Riley bands for detection, crossovers
-  120 / 1k / 6k by default. A band limits what of it passes over
-  **Threshold** (-12..0 dB under the ceiling, default -4; 4 dB knee), scaled
-  by Depth and its Amount. The reductions are applied through dynamic
+  120 / 1k / 6k by default. The stage acts only when the whole mix goes over
+  **Threshold** (-12..0 dB re the ceiling, default 0; 4 dB knee), and gives
+  that overshoot to the bands in proportion to their level against the
+  loudest band, times **Depth** (default 50 %) and the band's Amount: a bass
+  hit is turned down in the bass, the rest is left alone. The reductions are applied through dynamic
   filters (low shelf, two bells, high shelf) that are a plain wire at 0 dB:
   no reduction, no change, and no bump beside a reduced band (summing or
   subtracting the split's bands phase-rotated limited material and lifted
-  its peaks, by ~7 dB in v0.0.1). Attack and detector release per band, Low
-  to High: 12/6/3/2 ms and 80/40/20/10 ms; release 80..30 ms fast to
-  400..150 ms sustained (Character). Band link, Stereo link, Side depth in
-  Mid/Side. Band Solo for listening.
+  its peaks, by ~7 dB in v0.0.1). Attack per band, Low to High: 12/6/3/2 ms;
+  detectors hold a peak 25/10/3/2 ms (half a cycle at the band's low edge, so
+  no ripple), release 80/40/20/10 ms; gain release 80..30 ms fast to
+  400..150 ms sustained (Character). Band link, Stereo link. **Side offset**
+  (Mid/Side only, -12..+12 dB, 0 = Side treated like Mid): positive counts the
+  Side that many dB quieter, so it takes less reduction and the width holds.
+  Band Solo for listening.
 - **True-peak limiter**: look-ahead brickwall at the session rate after the
   down-sampling filter (so the filter cannot lift the peaks again). Look-ahead
   0.5..5 ms, default 4 (the latency stays at 5 ms whatever the setting),
-  with a triangular gain ramp across it and a 15..5 ms hold before release;
+  with a bell-shaped (three running averages) gain ramp across it and a 15..5 ms hold before release;
   knee 0..6 dB; Sample or True-peak detection (4x interpolation, the same as
   the meter). Auto release is two-stage: a slow floor follows the sustained
   reduction (400..150 ms with Character) and only the transient excess above
@@ -97,6 +107,48 @@ Loudness at defaults (integrated, every render -1.00 dBTP, no overs):
 
 Past the clean level of dense material, more Input mostly adds reduction;
 Clipper Drive and Character are the louder (dirtier) routes.
+
+### v0.0.7 audit: smooth and transparent
+
+Measured on the jazz and rock references: the output against the input
+after fitting a gain per 1/3-octave band every 10 ms (so level and tone
+changes do not count, only what the limiting adds: distortion,
+intermodulation, fast gain wobble), compared at equal loudness.
+
+What made v0.0.6 crunchy, and what changed:
+
+1. **Clipper threshold moved at audio rate.** Its programme follower tracked
+   the waveform sample by sample, so on bass-heavy material the threshold
+   wobbled with every cycle and modulated whatever was clipped. That was most
+   of the top-end grit on dense material (+8..11 dB of distortion above
+   6 kHz). Now the follower sees the peak held 12 ms, and the guard's
+   threshold drop glides (2 ms in, 30 ms out) instead of stepping in 0.5 ms.
+2. **Clip knee was only slope-continuous** (quadratic). Now quintic: value,
+   slope and curvature continuous, fewer high harmonics from the same clip.
+3. **Multiband limited sustained level, not overshoot.** Each band was
+   compared with its own threshold 4 dB under the ceiling, so on dense mixes
+   it held several dB of reduction all the time: quieter output and its own
+   modulation. It now acts only when the mix goes over, on the band that
+   causes it, and its detectors no longer ripple with low notes.
+4. **True-peak gain ramp** was triangular (kinked); now a smooth bell.
+
+Checked and fine as it was: oversampling filters (linear-phase FIR; 1x to
+8x measure the same on these references), the final safety clip (never
+engages at defaults), look-ahead, hold and release times (at equal
+loudness they change little), Gain smoothing (20 ms).
+
+Distortion (dB under the output, lower is cleaner) against loudness:
+
+| | v0.0.6 | v0.0.7 |
+|---|---|---|
+| Rock at -7.6 LUFS | -34.3 | -39.1 |
+| Rock, Gain +12 | -30.1 (-7.2 LUFS) | -35.0 (-7.5 LUFS) |
+| Jazz at -13 LUFS | -35.8 | -36.4 |
+| Jazz, Gain +14 | -29.1 (-10.7 LUFS) | -30.9 (-11.3 LUFS) |
+
+v0.0.7 gives up a few tenths of a LU at the very top (the clipper does
+less), for about 5 dB less distortion on dense material. Clipper Drive
+gets the old, louder behaviour back.
 
 ## Build
 

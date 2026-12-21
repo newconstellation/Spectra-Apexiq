@@ -72,6 +72,35 @@ private:
     double fastDb = -120.0, slowDb = -120.0, strength = 0.0, thresholdDb = 8.0;
 };
 
+/** Peak detector that holds each peak for a while (longer than half a
+    cycle of the lowest frequency it sees) before an exponential release, so
+    its output does not ripple with the waveform. */
+struct PeakHold
+{
+    void prepare (double rate, double holdMs, double releaseMs) noexcept
+    {
+        hold = std::max (1, (int) std::lround (holdMs * 0.001 * rate));
+        release = lim::coefficient (releaseMs * 0.001, rate);
+        reset();
+    }
+    void reset() noexcept { peak = 0.0; count = 0; }
+    double process (double x) noexcept
+    {
+        if (x >= peak)
+        {
+            peak = x;
+            count = hold;
+        }
+        else if (count > 0)
+            --count;
+        else
+            peak = x + release * (peak - x);
+        return peak;
+    }
+    double peak = 0.0, release = 0.0;
+    int hold = 1, count = 0;
+};
+
 /** Program-dependent release, shared by the multiband and true-peak stages:
     short peaks recover at the fast time, sustained limiting (the average
     reduction over a second, 0 to 2 dB) slides it to the slow time, so a
@@ -114,8 +143,12 @@ struct Clipper
             return u;
         if (knee <= 0.0 || a >= 1.0 + knee)
             return std::copysign (1.0, u);
-        const auto t = a - 1.0 + knee;
-        return std::copysign (a - t * t / (4.0 * knee), u);
+        // Quintic knee: value, slope and curvature continuous at both ends
+        // (slope 1 -> 0 along a smoothstep), so the clipped peaks carry less
+        // high-order harmonic energy than a quadratic (slope-only) knee.
+        const auto v = (a - 1.0 + knee) / (2.0 * knee);
+        const auto v2 = v * v, v4 = v2 * v2;
+        return std::copysign (1.0 - knee + 2.0 * knee * (v - 2.5 * v4 + 3.0 * v4 * v - v4 * v2), u);
     }
 
     /** x through the clipper with threshold `t` (linear). */
@@ -182,8 +215,8 @@ public:
             b.assign (size, 0.0);
         maxHold = (int) std::ceil (maxHoldMs * 0.001 * rate);
         held.assign ((size_t) (maxWindow + maxHold) + 2, { 0, 1.0 });
-        average.assign ((size_t) maxWindow + 2, 1.0);
-        average2.assign ((size_t) maxWindow + 2, 1.0);
+        for (auto& a : average)
+            a.assign ((size_t) maxWindow + 2, 1.0);
         gainDelay.assign ((size_t) maxWindow + 2, 1.0);
         plainDelay.assign ((size_t) detectorDelay + 2, 0.0);
         tpDelay.assign ((size_t) detectorDelay + 2, 0.0);
@@ -196,8 +229,8 @@ public:
     {
         for (auto& b : audio)
             std::fill (b.begin(), b.end(), 0.0);
-        std::fill (average.begin(), average.end(), 1.0);
-        std::fill (average2.begin(), average2.end(), 1.0);
+        for (auto& a : average)
+            std::fill (a.begin(), a.end(), 1.0);
         std::fill (gainDelay.begin(), gainDelay.end(), 1.0);
         std::fill (plainDelay.begin(), plainDelay.end(), 0.0);
         std::fill (tpDelay.begin(), tpDelay.end(), 0.0);
@@ -205,10 +238,12 @@ public:
             d.reset();
         head = tail = 0;
         index = 0;
-        audioPos = averagePos = gainPos = plainPos = 0;
-        sum = (double) box1;
-        sum2 = (double) box2;
-        averagePos = averagePos2 = 0;
+        audioPos = gainPos = plainPos = 0;
+        for (size_t k = 0; k < numBoxes; ++k)
+        {
+            sums[k] = (double) boxes[k];
+            positions[k] = 0;
+        }
         envelopeDb = fastDb = floorDb = 0.0;
         reductionNow = 0.0;
     }
@@ -219,17 +254,21 @@ public:
         if (w != window)
         {
             window = w;
-            // Two cascaded running averages (box1 + box2 - 1 == window) give a
-            // triangular, smooth gain ramp across the look-ahead. Restart both
-            // at the current gain.
-            box1 = (window + 1) / 2;
-            box2 = window - box1 + 1;
+            // Three cascaded running averages (their lengths add up to the
+            // window plus 2) give a bell-shaped (quadratic spline) gain ramp
+            // across the look-ahead: its slope is continuous as well as its
+            // value, so the gain change carries less sideband energy than a
+            // triangular (two average) or linear ramp. Restart at the current gain.
+            const auto span = window + (int) numBoxes - 1;
+            for (size_t k = 0; k < numBoxes; ++k)
+                boxes[k] = std::max (1, (span + (int) k) / (int) numBoxes);
             const auto g = lim::fromDb (-envelopeDb);
-            std::fill (average.begin(), average.end(), g);
-            std::fill (average2.begin(), average2.end(), g);
-            sum = box1 * g;
-            sum2 = box2 * g;
-            averagePos = averagePos2 = 0;
+            for (size_t k = 0; k < numBoxes; ++k)
+            {
+                std::fill (average[k].begin(), average[k].end(), g);
+                sums[k] = boxes[k] * g;
+                positions[k] = 0;
+            }
         }
     }
 
@@ -283,26 +322,27 @@ public:
         envelopeDb = std::max ({ minDb, fastDb, floorDb });
         fastDb = std::max (fastDb, floorDb);
 
-        // 3. smooth over the window: two cascaded running averages
-        const auto g = lim::fromDb (-envelopeDb);
-        sum += g - average[(size_t) averagePos];
-        average[(size_t) averagePos] = g;
-        averagePos = (averagePos + 1) % box1;
-        const auto first = sum / box1;
-        sum2 += first - average2[(size_t) averagePos2];
-        average2[(size_t) averagePos2] = first;
-        averagePos2 = (averagePos2 + 1) % box2;
-        auto smooth = std::min (1.0, sum2 / box2);
+        // 3. smooth over the window: cascaded running averages
+        auto smooth = lim::fromDb (-envelopeDb);
+        for (size_t k = 0; k < numBoxes; ++k)
+        {
+            auto& buf = average[k];
+            sums[k] += smooth - buf[(size_t) positions[k]];
+            buf[(size_t) positions[k]] = smooth;
+            positions[k] = (positions[k] + 1) % boxes[k];
+            smooth = sums[k] / boxes[k];
+        }
+        smooth = std::min (1.0, smooth);
         if ((index & 0x3fff) == 0)
         {
             // Rebuild the running sums now and then (rounding drift).
-            double s1 = 0.0, s2 = 0.0;
-            for (int i = 0; i < box1; ++i)
-                s1 += average[(size_t) i];
-            for (int i = 0; i < box2; ++i)
-                s2 += average2[(size_t) i];
-            sum = s1;
-            sum2 = s2;
+            for (size_t k = 0; k < numBoxes; ++k)
+            {
+                double t = 0.0;
+                for (int i = 0; i < boxes[k]; ++i)
+                    t += average[k][(size_t) i];
+                sums[k] = t;
+            }
         }
 
         // The average covers the detector slot (window - 1) samples ago; delay it so it lands on
@@ -347,14 +387,18 @@ private:
 
     struct Held { long long index; double gain; };
 
-    double rate = 48000.0, ceilingDb = -1.0, kneeDb = 0.0, sum = 1.0, sum2 = 1.0, envelopeDb = 0.0, fastDb = 0.0, floorDb = 0.0, fastRelease = 0.0, floorRelease = 0.0, floorAttack = 0.0, reductionNow = 0.0;
+    double rate = 48000.0, ceilingDb = -1.0, kneeDb = 0.0, envelopeDb = 0.0, fastDb = 0.0, floorDb = 0.0, fastRelease = 0.0, floorRelease = 0.0, floorAttack = 0.0, reductionNow = 0.0;
     bool truePeak = true, enabled = true;
-    int maxWindow = 1, maxHold = 0, hold = 0, window = 0, box1 = 1, box2 = 1, detectorDelay = 4, totalDelay = 1;
-    int head = 0, tail = 0, audioPos = 0, averagePos = 0, averagePos2 = 0, gainPos = 0, plainPos = 0;
+    int maxWindow = 1, maxHold = 0, hold = 0, window = 0, detectorDelay = 4, totalDelay = 1;
+    int head = 0, tail = 0, audioPos = 0, gainPos = 0, plainPos = 0;
     long long index = 0;
     std::array<std::vector<double>, 2> audio;
     std::vector<Held> held;
-    std::vector<double> average, average2, gainDelay, plainDelay, tpDelay;
+    static constexpr size_t numBoxes = 3;
+    std::array<int, numBoxes> boxes { 1, 1, 1 }, positions {};
+    std::array<double, numBoxes> sums { 1.0, 1.0, 1.0 };
+    std::array<std::vector<double>, numBoxes> average;
+    std::vector<double> gainDelay, plainDelay, tpDelay;
     std::array<TruePeakDetector, 2> detectors;
 };
 

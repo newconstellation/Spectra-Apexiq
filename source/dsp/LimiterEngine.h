@@ -21,26 +21,32 @@ namespace apx::dsp
       Clip; Drive, Asymmetry, Auto-gain). Clean is its padded clean path.
       Drive 0 is unity level; Auto-gain holds the stage's output at its input
       level (0.3 s RMS match) as Drive goes up, otherwise Drive adds level.
-    - Clipper: instant soft clip on Left/Right, for transients only. Its
-      threshold sits 3 dB over the ceiling, less Drive, but never below a slow
-      (20 ms up, 300 ms down) peak follower of the programme plus an allowance
-      (4 dB, less a quarter of Drive and the guard), so sustained level and
-      bass pass to the limiters and only peaks that stick out are clipped.
-    - Multiband limiter: four Linkwitz-Riley bands for detection; each band's
-      reduction is subtracted from the untouched input (in + sum of
-      (gain - 1) * band), so with no reduction the signal is bit-exact and
-      never phase rotated (an allpass sum lifts the peaks of limited material
-      by several dB). Each band limits what of it passes 4 dB under the
-      ceiling (6 dB soft knee), scaled by Depth and the band's Amount; Band link pulls the
-      bands' reductions together, Stereo link the two channels'. Attack and
-      detector release scale per band (12/6/3/2 ms, 80/40/20/10 ms) so the
-      low bands are not modulated inside a cycle; program-dependent release
-      from Character.
+    - Clipper: instant soft clip on Left/Right, for transients only, with a
+      quintic knee (value, slope and curvature continuous, so fewer high
+      harmonics than a quadratic knee). Its threshold sits 3 dB over the
+      ceiling, less Drive, but never below the programme level plus 1.5 dB
+      (less a quarter of Drive and the guard). The programme level is the
+      peak held 12 ms, then a slow (20 ms up, 300 ms down) follower: it does
+      not ripple with the bass waveform, so the threshold does not move at
+      audio rate (v0.0.6's per-sample follower did, which modulated whatever
+      was clipped and was most of its grit on dense material).
+    - Multiband limiter: Linkwitz-Riley bands for detection only; the
+      reductions are applied by dynamic shelves/bells (DynamicEq), an exact
+      wire at 0 dB. Overshoot share: the stage acts only when the whole mix
+      goes over its threshold (ceiling + Threshold, 4 dB knee), and gives that
+      overshoot to the bands in proportion to their power against the loudest
+      band (times Depth and the band's Amount). Band link pulls the bands'
+      reductions together, Stereo link the two channels'. Band detectors hold
+      their peak at least half a cycle of the band's low edge, so the gain
+      does not ripple with low notes; attack 12/6/3/2 ms per band;
+      program-dependent release from Character. Mid/Side: Side offset (dB)
+      weighs the Side quieter in the share, so it is limited less.
     - True-peak limiter: look-ahead brickwall at the ceiling (TruePeakLimiter),
       after the down-sampling filter, at the session rate: the filter would
       otherwise lift the peaks the limiter had just set (by up to a dB where
       the clipper added harmonics above the base band). The gain ramp is
-      triangular across the look-ahead (two running averages), and the
+      a quadratic-spline bell across the look-ahead (three running averages:
+      slope continuous, so the gain change has less sideband energy), and the
       reduction is held 15..5 ms (Character) before it releases. True-peak
       detection uses the same 4x interpolation as the loudness meter's.
     - Transient guard: the TRANSMORPHIQ differential-envelope detector. While
@@ -48,8 +54,7 @@ namespace apx::dsp
       85 %, its attack slows 4x) and the clipper's threshold drops by up to
       1.5 dB, so the short peak is clipped instead of the body being ducked.
       Per band: each band has its own detector for its own hold-back.
-    - Mid/Side: Colour and the multiband stage work on Mid and Side (Side
-      depth scales the Side's reduction); the clipper and the true-peak
+    - Mid/Side: Colour and the multiband stage work on Mid and Side; the clipper and the true-peak
       limiter always work on Left/Right, where the peaks are.
     - Character (0..1) moves both release ranges, smooth (long) to
       aggressive (short).
@@ -75,12 +80,12 @@ public:
 
         bool clipOn = true;
         double clipDriveDb = 1.0;                // 0..12
-        double clipKnee = 0.6;                   // 0..1
+        double clipKnee = 0.29;                  // where the round-off starts, as a fraction under the threshold (0.02..0.5; 0.29 = 3 dB)
         Clipper::Shape clipShape = Clipper::Shape::smooth;
 
         bool multibandOn = true;
-        double depth = 0.6;                      // 0..1
-        double multibandThresholdDb = -4.0;      // relative to the ceiling
+        double depth = 0.5;                      // 0..1: share of the overshoot the bands take
+        double multibandThresholdDb = 0.0;       // relative to the ceiling
         std::array<double, 3> crossovers { 120.0, 1000.0, 6000.0 };
         std::array<double, 4> bandAmount { 1.0, 1.0, 0.8, 0.6 };
         double bandLink = 0.3;                   // 0..1
@@ -101,7 +106,7 @@ public:
 
         bool midSide = false;
         double link = 1.0;                       // 0..1
-        double sideDepth = 1.0;                  // 0..1
+        double sideOffsetDb = 0.0;               // Mid/Side: + weighs the Side quieter in the bands' share
     };
 
     /** The panel's Colour Drive 0..18 maps to the saturator's -12..+6 dB. */
@@ -112,10 +117,13 @@ public:
         low bands are not modulated inside one cycle. */
     static constexpr std::array<double, 4> bandAttackMs { 12.0, 6.0, 3.0, 2.0 };
     static constexpr std::array<double, 4> bandDetectorMs { 80.0, 40.0, 20.0, 10.0 };
+    /** Per band: how long the detector holds a peak (half a cycle at the
+        band's low edge at least, so the reduction does not ripple with it). */
+    static constexpr std::array<double, 4> bandHoldMs { 25.0, 10.0, 3.0, 2.0 };
     /** The clipper only takes what sticks out over the programme: its threshold
         never sits below a slow peak follower of the input plus this much
         (less with Drive and the guard), so sustained bass is left to the limiters. */
-    static constexpr double clipAllowanceDb = 4.0, clipFollowAttackMs = 20.0, clipFollowReleaseMs = 300.0;
+    static constexpr double clipAllowanceDb = 1.5, clipFollowAttackMs = 20.0, clipFollowReleaseMs = 300.0, clipFollowHoldMs = 12.0;
     /** Base-rate samples the engine delays the signal by (both parts). */
     static int latency (double baseRate, int factor) noexcept
     {
@@ -133,12 +141,16 @@ public:
             d.prepare (rate);
         for (auto& r : bandRelease)
             r.prepare (rate);
-        guardSmooth = lim::coefficient (0.0005, rate);
+        widePeak.prepare (rate, clipFollowHoldMs, 40.0);
+        guardAttack = lim::coefficient (0.002, rate);
+        guardRelease = lim::coefficient (0.03, rate);
+        followHold = (int) std::lround (clipFollowHoldMs * 0.001 * rate);
         for (size_t b = 0; b < 4; ++b)
         {
             attackBase[b] = lim::coefficient (bandAttackMs[b] * 0.001, rate);
             attackSlow[b] = lim::coefficient (4.0 * bandAttackMs[b] * 0.001, rate);
-            detectorRelease[b] = lim::coefficient (bandDetectorMs[b] * 0.001, rate);
+            for (auto& d : bandPeak[b])
+                d.prepare (rate, bandHoldMs[b], bandDetectorMs[b]);
         }
         followAttack = lim::coefficient (clipFollowAttackMs * 0.001, rate);
         followRelease = lim::coefficient (clipFollowReleaseMs * 0.001, rate);
@@ -158,10 +170,15 @@ public:
             d.reset();
         for (auto& r : bandRelease)
             r.reset();
-        bandEnv = {};
+        for (auto& band : bandPeak)
+            for (auto& d : band)
+                d.reset();
+        widePeak.reset();
         bandGain = {};
         clipGuard = 0.0;
         clipFollow = 0.0;
+        followPeak = 0.0;
+        followCount = 0;
         drive = lim::fromDb (settings.driveDb);
         colourMakeup = colourMakeupTarget;
         clearMeters();
@@ -217,7 +234,8 @@ public:
     {
         const auto& s = settings;
         const auto ceiling = lim::fromDb (s.ceilingDb);
-        const auto clipKnee = 0.05 + 0.45 * std::clamp (s.clipKnee, 0.0, 1.0);
+        const auto clipKnee = std::clamp (s.clipKnee, 0.02, 0.5);
+        const auto sideWeight = s.midSide ? lim::fromDb (-2.0 * s.sideOffsetDb) : 1.0;   // on power
         const auto bandThreshold = s.ceilingDb + s.multibandThresholdDb;
 
         for (int i = 0; i < numSamples; ++i)
@@ -227,7 +245,12 @@ public:
             // Transient guard (full band, on the input)
             const auto strength = guard.process (std::max (std::abs (l), std::abs (r)));
             const auto amount = s.guardOn ? std::clamp (s.guardAmount, 0.0, 1.0) : 0.0;
-            clipGuard = amount * strength + guardSmooth * (clipGuard - amount * strength);
+            // The guard moves the clip threshold: smoothed (2 ms up, 30 ms down)
+            // so the threshold glides instead of stepping under the waveform.
+            {
+                const auto g = amount * strength;
+                clipGuard = g + (g > clipGuard ? guardAttack : guardRelease) * (clipGuard - g);
+            }
 
             // Colour
             {
@@ -254,7 +277,20 @@ public:
             if (s.clipOn)
             {
                 const auto x = std::max (std::abs (l), std::abs (r));
-                clipFollow = x + (x > clipFollow ? followAttack : followRelease) * (clipFollow - x);
+                // Programme level: the peak held over 12 ms (longer than a
+                // half cycle of low bass, so it does not ripple with the
+                // waveform), then a slow follower. A ripple here would move the
+                // threshold at audio rate and modulate whatever is clipped.
+                if (x >= followPeak)
+                {
+                    followPeak = x;
+                    followCount = followHold;
+                }
+                else if (followCount > 0)
+                    --followCount;
+                else
+                    followPeak = x + followRelease * (followPeak - x);
+                clipFollow = followPeak + (followPeak > clipFollow ? followAttack : followRelease) * (clipFollow - followPeak);
                 const auto allowance = std::max (0.0, clipAllowanceDb - 0.25 * s.clipDriveDb - guardClipDb * clipGuard);
                 const auto t = std::max (ceiling * lim::fromDb (clipHeadroomDb - s.clipDriveDb - guardClipDb * clipGuard),
                                          clipFollow * lim::fromDb (allowance));
@@ -275,6 +311,27 @@ public:
                 split.process (0, a, ba);
                 split.process (1, b, bb);
 
+                // Overshoot share: the multiband stage only acts when the whole
+                // signal (Left/Right, where the peaks are) goes over its
+                // threshold, and it gives that overshoot to the bands that
+                // cause it, in proportion to their level (power, relative to
+                // the loudest band). The loudest band takes the whole
+                // overshoot (times Depth and its Amount), quieter ones less, a
+                // band far below takes almost none. So a bass hit is turned
+                // down in the bass instead of the whole mix ducking, and
+                // nothing is touched while the mix stays under the threshold.
+                const auto wide = widePeak.process (std::max (std::abs (l), std::abs (r)));
+                const auto overDb = s.multibandOn ? lim::overshoot (lim::toDb (wide), bandThreshold, bandKneeDb) : 0.0;
+                std::array<std::array<double, 2>, 4> level {};
+                double loudest = 1.0e-20;
+                for (size_t k = 0; k < 4; ++k)
+                    for (size_t c = 0; c < 2; ++c)
+                    {
+                        const auto e = bandPeak[k][c].process (std::abs (c == 0 ? ba[k] : bb[k]));
+                        level[k][c] = e * e * (c == 1 ? sideWeight : 1.0);
+                        loudest = std::max (loudest, level[k][c]);
+                    }
+
                 std::array<std::array<double, 2>, 4> target {};
                 double strongest = 0.0;
                 for (size_t k = 0; k < 4; ++k)
@@ -284,12 +341,7 @@ public:
                     guardBand[k] = hold;
                     for (size_t c = 0; c < 2; ++c)
                     {
-                        const auto x = std::abs (c == 0 ? ba[k] : bb[k]);
-                        auto& env = bandEnv[k][c];
-                        env = std::max (x, env * detectorRelease[k]);
-                        auto t = s.multibandOn ? s.depth * s.bandAmount[k] * lim::overshoot (lim::toDb (env), bandThreshold, bandKneeDb) : 0.0;
-                        if (s.midSide && c == 1)
-                            t *= std::clamp (s.sideDepth, 0.0, 1.0);
+                        auto t = s.depth * s.bandAmount[k] * overDb * (level[k][c] / loudest);
                         target[k][c] = t * (1.0 - 0.85 * hold);
                     }
                     // stereo link
@@ -376,9 +428,9 @@ public:
 private:
     void clearMeters() noexcept { meters = {}; }
 
-    double rate = 48000.0, guardSmooth = 0.0, driveSmooth = 0.0, drive = 1.0, colourMakeup = 1.0, colourMakeupTarget = 1.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
+    double rate = 48000.0, guardAttack = 0.0, guardRelease = 0.0, followPeak = 0.0, driveSmooth = 0.0, drive = 1.0, colourMakeup = 1.0, colourMakeupTarget = 1.0, clipGuard = 0.0, clipFollow = 0.0, followAttack = 0.0, followRelease = 0.0;
     std::array<double, 4> attackBase {}, attackSlow {};
-    int factor = 1;
+    int factor = 1, followHold = 0, followCount = 0;
     Settings settings;
     BandSaturator colour;
     FourBandSplit split;
@@ -387,8 +439,10 @@ private:
     TransientDetector guard;
     std::array<TransientDetector, 4> bandGuards;
     std::array<ProgramRelease, 4> bandRelease;
-    std::array<double, 4> detectorRelease {}, guardBand {};
-    std::array<std::array<double, 2>, 4> bandEnv {}, bandGain {};
+    std::array<double, 4> guardBand {};
+    std::array<std::array<PeakHold, 2>, 4> bandPeak;
+    PeakHold widePeak;
+    std::array<std::array<double, 2>, 4> bandGain {};
     Meters meters;
 };
 

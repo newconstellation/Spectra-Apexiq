@@ -62,7 +62,7 @@ namespace ids
     // Stereo
     inline constexpr auto processing = "proc";
     inline constexpr auto link       = "link";
-    inline constexpr auto sideDepth  = "side_depth";
+    inline constexpr auto sideOffset = "side_ofs";   // dB, Mid/Side only
 
     // Delivery
     inline constexpr auto target     = "target";

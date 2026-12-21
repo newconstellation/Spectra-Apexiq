@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(SPECTRA_APEXIQ VERSION 0.0.6 LANGUAGES C CXX)
+project(SPECTRA_APEXIQ VERSION 0.0.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,7 +62,8 @@ if(SH_BUILD_PLUGIN)
         source/PluginEditor.cpp
         source/Parameters.cpp
         source/ui/Theme.cpp
-        source/ui/Controls.cpp)
+        source/ui/Controls.cpp
+        source/ui/LoudnessRadar.cpp)
 
     # Embedded fonts (SIL Open Font License, see resources/fonts).
     juce_add_binary_data(apx_assets SOURCES
