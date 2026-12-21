@@ -496,3 +496,106 @@ TEST (LimiterEngine, MultibandReductionDoesNotLiftPeaks)
     EXPECT_GT (grSum, 10.0);                        // it is working
     EXPECT_LT (db (outPeak), db (inPeak) + 0.1);    // and not lifting the peaks
 }
+
+namespace
+{
+    /** Runs a mix of sines through the engine (clipper and true-peak off),
+        returns the per-band multiband reduction, averaged over the second half. */
+    std::array<double, 4> bandReduction (LimiterEngine::Settings s, double lowAmp, double highAmp, double sideAmp = 0.0)
+    {
+        s.tone = LimiterEngine::Tone::clean;
+        s.clipOn = false;
+        s.truePeakOn = false;
+        s.guardOn = false;
+        LimiterEngine e;
+        e.setSettings (s);
+        e.prepare (fs, 1);
+        const int n = (int) fs * 2;
+        std::vector<float> l ((size_t) n), r ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto mid = lowAmp * std::sin (2.0 * std::numbers::pi * 60.0 * i / fs) + highAmp * std::sin (2.0 * std::numbers::pi * 8000.0 * i / fs);
+            const auto side = sideAmp * std::sin (2.0 * std::numbers::pi * 3000.0 * i / fs);
+            l[(size_t) i] = (float) (mid + side);
+            r[(size_t) i] = (float) (mid - side);
+        }
+        std::array<double, 4> sum {};
+        int blocks = 0;
+        for (int start = 0; start < n; start += 480)
+        {
+            e.process (l.data() + start, r.data() + start, 480);
+            const auto m = e.takeMeters();
+            if (start >= n / 2)
+            {
+                for (size_t k = 0; k < 4; ++k)
+                    sum[k] += m.band[k];
+                ++blocks;
+            }
+        }
+        for (auto& v : sum)
+            v /= blocks;
+        return sum;
+    }
+}
+
+TEST (LimiterEngine, MultibandLeavesAMixUnderTheThresholdAlone)
+{
+    // The multiband acts on the overshoot of the whole mix: a mix that stays
+    // under the ceiling (with the knee) is not touched, however loud one band is.
+    LimiterEngine::Settings s;
+    s.depth = 1.0;
+    const auto gr = bandReduction (s, 0.45, 0.1);   // peak ~ -5.4 dBFS, ceiling -1
+    for (size_t k = 0; k < 4; ++k)
+        EXPECT_LT (gr[k], 0.01) << k;
+}
+
+TEST (LimiterEngine, MultibandTurnsDownTheBandThatCausesTheOvershoot)
+{
+    // Hot bass with a quiet top over the ceiling: the low band takes the
+    // reduction, the high band (24 dB down) next to none beyond what Band
+    // link shares out.
+    LimiterEngine::Settings s;
+    s.depth = 1.0;
+    const auto gr = bandReduction (s, 1.4, 0.09);
+    EXPECT_GT (gr[0], 2.0);
+    EXPECT_LT (gr[3], s.bandLink * gr[0] + 0.05 * gr[0]);
+    s.bandLink = 0.0;
+    const auto unlinked = bandReduction (s, 1.4, 0.09);
+    EXPECT_LT (unlinked[3], 0.05 * unlinked[0]);
+}
+
+TEST (LimiterEngine, SideOffsetSparesTheSide)
+{
+    // Mid/Side, the overshoot in a side-heavy high-mid band: +12 dB Side offset
+    // weighs the Side quieter, so it takes far less reduction than at 0 dB.
+    LimiterEngine::Settings s;
+    s.depth = 1.0;
+    s.midSide = true;
+    s.link = 0.0;
+    s.bandLink = 0.0;
+    const auto neutral = bandReduction (s, 0.6, 0.0, 0.6);
+    s.sideOffsetDb = 12.0;
+    const auto spared = bandReduction (s, 0.6, 0.0, 0.6);
+    EXPECT_GT (neutral[2], 1.0);
+    EXPECT_LT (spared[2], 0.5 * neutral[2]);
+}
+
+TEST (Clipper, KneeIsSmoothAndNeverPassesTheThreshold)
+{
+    // Quintic knee: continuous value and slope, monotonic, capped at the threshold.
+    for (const double knee : { 0.05, 0.29, 0.5 })
+    {
+        double prev = 0.0, prevSlope = 1.0;
+        for (int i = 1; i <= 4000; ++i)
+        {
+            const auto u = i * 0.0005;   // 0..2
+            const auto y = Clipper::curve (u, knee);
+            EXPECT_LE (y, 1.0 + 1e-12);
+            EXPECT_GE (y, prev - 1e-12);
+            const auto slope = (y - prev) / 0.0005;
+            EXPECT_LT (std::abs (slope - prevSlope), 0.02) << knee << " at " << u;
+            prev = y;
+            prevSlope = slope;
+        }
+    }
+}

@@ -304,3 +304,47 @@ TEST_F (ProcessorTest, EditorOpensRendersAndShowsEveryParameter)
         juce::PNGImageFormat().writeImageToStream (radarImage, out);
     }
 }
+
+TEST_F (ProcessorTest, LoudnessHistoryRecordsTenPointsASecond)
+{
+    // The radar's history lives in the processor (it survives closing the window).
+    ApexiqProcessor p;
+    playLoop (p, 5.0);
+    const auto n = p.history().size();
+    EXPECT_GE (n, 49u);
+    EXPECT_LE (n, 51u);
+    std::vector<float> points (100);
+    std::uint64_t first = 0;
+    const auto got = p.history().readLatest (points.data(), 100, first);
+    EXPECT_EQ ((std::uint64_t) got, n);
+    EXPECT_GT (points[(size_t) got - 1], -40.0f);   // the loop is measured
+    p.resetLoudness();
+    EXPECT_EQ (p.history().size(), 0u);
+}
+
+TEST_F (ProcessorTest, InactiveControlsAreGreyedOut)
+{
+    ApexiqProcessor p;
+    std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    auto* ed = dynamic_cast<apx::ApexiqEditor*> (editor.get());
+    ASSERT_NE (ed, nullptr);
+    auto enabled = [&] (const char* id)
+    {
+        for (const auto& c : ed->controls())
+            if (c.paramId == id)
+                return c.component->isEnabled();
+        ADD_FAILURE() << id;
+        return false;
+    };
+    ed->timerCallbackForTests();
+    EXPECT_FALSE (enabled ("side_ofs"));    // Stereo
+    EXPECT_FALSE (enabled ("tp_rel"));      // Auto release
+    EXPECT_TRUE (enabled ("mb_depth"));
+    setParam (p, "proc", 1.0f);
+    setParam (p, "tp_relmode", 1.0f);
+    setParam (p, "mb_on", 0.0f);
+    ed->timerCallbackForTests();
+    EXPECT_TRUE (enabled ("side_ofs"));
+    EXPECT_TRUE (enabled ("tp_rel"));
+    EXPECT_FALSE (enabled ("mb_depth"));
+}

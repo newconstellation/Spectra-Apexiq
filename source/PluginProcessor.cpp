@@ -71,6 +71,8 @@ void ApexiqProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryDelay.prepare (maxLatency + 1);
     oversampledPad.prepare (8);
     outputLoudness.prepare (sampleRate);
+    historyStep = juce::jmax (1, juce::roundToInt (sampleRate * 0.1));
+    historyStepLeft = historyStep;
     inputLoudness.prepare (sampleRate);
     dither.reset();
     oversamplingIndex = -1;
@@ -292,6 +294,7 @@ void ApexiqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 dither.process (buffer.getWritePointer (ch, start), ch, n);
 
         outputLoudness.process (left, right, n);
+        pushLoudness (n);
         storeMax (outPeak[0], peakOf (left, n));
         storeMax (outPeak[1], stereo ? peakOf (right, n) : peakOf (left, n));
 
@@ -307,11 +310,22 @@ void ApexiqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     }
 }
 
+void ApexiqProcessor::pushLoudness (int numSamples) noexcept
+{
+    historyStepLeft -= numSamples;
+    while (historyStepLeft <= 0)
+    {
+        loudnessHistory.push (outputLoudness.shortTermLufs());
+        historyStepLeft += historyStep;
+    }
+}
+
 void ApexiqProcessor::meterBypassed (const juce::AudioBuffer<float>& buffer, int numChannels, int n) noexcept
 {
     const float* l = buffer.getReadPointer (0);
     const float* r = numChannels > 1 ? buffer.getReadPointer (1) : nullptr;
     outputLoudness.process (l, r, n);
+    pushLoudness (n);
     const auto pl = peakOf (l, n), pr = r != nullptr ? peakOf (r, n) : pl;
     storeMax (inPeak[0], pl);
     storeMax (inPeak[1], pr);

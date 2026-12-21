@@ -21,26 +21,32 @@ namespace apx::dsp
       Clip; Drive, Asymmetry, Auto-gain). Clean is its padded clean path.
       Drive 0 is unity level; Auto-gain holds the stage's output at its input
       level (0.3 s RMS match) as Drive goes up, otherwise Drive adds level.
-    - Clipper: instant soft clip on Left/Right, for transients only. Its
-      threshold sits 3 dB over the ceiling, less Drive, but never below a slow
-      (20 ms up, 300 ms down) peak follower of the programme plus an allowance
-      (4 dB, less a quarter of Drive and the guard), so sustained level and
-      bass pass to the limiters and only peaks that stick out are clipped.
-    - Multiband limiter: four Linkwitz-Riley bands for detection; each band's
-      reduction is subtracted from the untouched input (in + sum of
-      (gain - 1) * band), so with no reduction the signal is bit-exact and
-      never phase rotated (an allpass sum lifts the peaks of limited material
-      by several dB). Each band limits what of it passes 4 dB under the
-      ceiling (6 dB soft knee), scaled by Depth and the band's Amount; Band link pulls the
-      bands' reductions together, Stereo link the two channels'. Attack and
-      detector release scale per band (12/6/3/2 ms, 80/40/20/10 ms) so the
-      low bands are not modulated inside a cycle; program-dependent release
-      from Character.
+    - Clipper: instant soft clip on Left/Right, for transients only, with a
+      quintic knee (value, slope and curvature continuous, so fewer high
+      harmonics than a quadratic knee). Its threshold sits 3 dB over the
+      ceiling, less Drive, but never below the programme level plus 1.5 dB
+      (less a quarter of Drive and the guard). The programme level is the
+      peak held 12 ms, then a slow (20 ms up, 300 ms down) follower: it does
+      not ripple with the bass waveform, so the threshold does not move at
+      audio rate (v0.0.6's per-sample follower did, which modulated whatever
+      was clipped and was most of its grit on dense material).
+    - Multiband limiter: Linkwitz-Riley bands for detection only; the
+      reductions are applied by dynamic shelves/bells (DynamicEq), an exact
+      wire at 0 dB. Overshoot share: the stage acts only when the whole mix
+      goes over its threshold (ceiling + Threshold, 4 dB knee), and gives that
+      overshoot to the bands in proportion to their power against the loudest
+      band (times Depth and the band's Amount). Band link pulls the bands'
+      reductions together, Stereo link the two channels'. Band detectors hold
+      their peak at least half a cycle of the band's low edge, so the gain
+      does not ripple with low notes; attack 12/6/3/2 ms per band;
+      program-dependent release from Character. Mid/Side: Side offset (dB)
+      weighs the Side quieter in the share, so it is limited less.
     - True-peak limiter: look-ahead brickwall at the ceiling (TruePeakLimiter),
       after the down-sampling filter, at the session rate: the filter would
       otherwise lift the peaks the limiter had just set (by up to a dB where
       the clipper added harmonics above the base band). The gain ramp is
-      triangular across the look-ahead (two running averages), and the
+      a quadratic-spline bell across the look-ahead (three running averages:
+      slope continuous, so the gain change has less sideband energy), and the
       reduction is held 15..5 ms (Character) before it releases. True-peak
       detection uses the same 4x interpolation as the loudness meter's.
     - Transient guard: the TRANSMORPHIQ differential-envelope detector. While
@@ -48,8 +54,7 @@ namespace apx::dsp
       85 %, its attack slows 4x) and the clipper's threshold drops by up to
       1.5 dB, so the short peak is clipped instead of the body being ducked.
       Per band: each band has its own detector for its own hold-back.
-    - Mid/Side: Colour and the multiband stage work on Mid and Side (Side
-      depth scales the Side's reduction); the clipper and the true-peak
+    - Mid/Side: Colour and the multiband stage work on Mid and Side; the clipper and the true-peak
       limiter always work on Left/Right, where the peaks are.
     - Character (0..1) moves both release ranges, smooth (long) to
       aggressive (short).

@@ -28,7 +28,9 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     using R = Knob::Ring;
     const int top = 56 + meterHeight + 12;
     history.resize ((size_t) historyLength);
-    radar.assign (600, -120.0f);
+    radarPoints.assign ((size_t) dsp::LoudnessHistory::defaultCapacity, -150.0f);
+    radarView = std::make_unique<LoudnessRadar>();
+    addChildComponent (*radarView);
 
     // Header
     addSwitch (ids::oversampling, { "1x", "2x", "4x", "8x" }, 34, { 690, 13 });
@@ -110,13 +112,12 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     resetButton->setBounds (meterArea.getX() + 858, meterArea.getBottom() - 30, 56, 22);
     viewButton = std::make_unique<HeaderButton> ("Radar", [this]
     {
-        radarMode = ! radarMode;
-        viewButton->setText (radarMode ? "Numbers" : "Radar");
-        repaint (meterArea);
+        setRadarMode (! radarMode);
     });
-    viewButton->setTooltip ("Switch the loudness panel between numbers and the radar (short-term loudness, one turn a minute)");
+    viewButton->setTooltip ("Switch the loudness panel between numbers and the loudness radar");
     addAndMakeVisible (*viewButton);
     viewButton->setBounds (meterArea.getX() + 920, meterArea.getBottom() - 30, 76, 22);
+    radarView->setBounds (meterArea.getX() + 858, meterArea.getY() + 24, 220, meterArea.getHeight() - 60);
 
     setSize (width, height);
     startTimerHz (30);
@@ -190,6 +191,36 @@ void ApexiqEditor::updateEnabled()
             }
 }
 
+void ApexiqEditor::setRadarMode (bool on)
+{
+    radarMode = on;
+    viewButton->setText (radarMode ? "Numbers" : "Radar");
+    radarView->setVisible (radarMode);
+    if (radarMode)
+        updateRadar();
+    repaint (meterArea);
+}
+
+void ApexiqEditor::updateRadar()
+{
+    const auto ti = juce::roundToInt (processor.apvts.getRawParameterValue (ids::target)->load());
+    auto tl = loudnessTarget (ti).lufs;
+    if (std::isnan (tl))
+        tl = processor.apvts.getRawParameterValue (ids::customLufs)->load();
+    LoudnessRadar::Readings r;
+    r.momentary = momentary;
+    r.shortTerm = shortTerm;
+    r.integrated = integrated;
+    r.hasTarget = ! std::isinf (tl);
+    r.target = r.hasTarget ? (float) tl : -14.0f;
+    radarView->setReadings (r);
+    const auto perTurn = radarView->turnMinutes() * 600;
+    std::uint64_t first = 0;
+    const auto got = processor.history().readLatest (radarPoints.data(), juce::jmin (perTurn, (int) radarPoints.size()), first);
+    radarView->setHistory (radarPoints.data(), got, first, perTurn);
+    radarView->repaint();
+}
+
 void ApexiqEditor::timerCallback()
 {
     updateEnabled();
@@ -224,6 +255,20 @@ void ApexiqEditor::timerCallback()
     {
         inDb[c] = decay (inDb[c], juce::Decibels::gainToDecibels (m.in[c], -90.0f), 0.08f);
         outDb[c] = decay (outDb[c], juce::Decibels::gainToDecibels (m.out[c], -90.0f), 0.08f);
+        // Held peak per channel: 1.5 s, then it falls at 12 dB a second.
+        for (size_t k = 0; k < 2; ++k)
+        {
+            const auto now = k == 0 ? inDb[c] : outDb[c];
+            if (now >= chanHoldDb[k][c])
+            {
+                chanHoldDb[k][c] = now;
+                chanHoldFrames[k][c] = 45;
+            }
+            else if (chanHoldFrames[k][c] > 0)
+                --chanHoldFrames[k][c];
+            else
+                chanHoldDb[k][c] -= 0.4f;
+        }
     }
     clipDb = decay (clipDb, m.clipDb, 0.12f);
     mbDb = decay (mbDb, m.multibandDb, 0.12f);
@@ -239,12 +284,8 @@ void ApexiqEditor::timerCallback()
     truePeakMax = l.truePeakMaxDb();
     overs = l.overCount();
     matchDb = processor.matchGainDb();
-    if (++radarTick >= 3)   // 10 points a second: 600 = one minute a turn
-    {
-        radarTick = 0;
-        radar[(size_t) radarPos] = shortTerm;
-        radarPos = (radarPos + 1) % (int) radar.size();
-    }
+    if (radarMode)
+        updateRadar();
     repaint (meterArea);
 }
 
@@ -316,26 +357,41 @@ void ApexiqEditor::mouseDown (const juce::MouseEvent& e)
 
 namespace
 {
-    /** Level bar with colour zones: green, yellow from `warnDb`, red from `overDb`. */
-    void zonedBar (juce::Graphics& g, juce::Rectangle<float> r, float db, float lo, float hi, float warnDb, float overDb)
+    /** LED level column (from the Prism meter's bar style): 1.5 dB segments,
+        unlit segments faintly showing their zone colour, lit ones with a bright
+        core, a held-peak segment, and a soft glow behind the lit stack.
+        Green below `warnDb`, yellow up to `overDb`, red above. */
+    void ledBar (juce::Graphics& g, juce::Rectangle<float> r, float db, float holdDb, float lo, float hi, float warnDb, float overDb)
     {
-        g.setColour (juce::Colour (0xff0f1114));
-        g.fillRect (r);
-        auto y = [&] (float d) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, (d - lo) / (hi - lo)); };
-        const auto top = y (db);
-        const std::array<std::tuple<float, float, juce::Colour>, 3> zones { {
-            { lo, warnDb, juce::Colour (0xff6fcf86) }, { warnDb, overDb, juce::Colour (0xffe8c547) }, { overDb, hi, juce::Colour (0xffe5484d) } } };
-        for (const auto& [a, b, c] : zones)
+        g.setColour (juce::Colour (0xff050607));
+        g.fillRoundedRectangle (r.expanded (1.0f), 2.0f);
+        const auto zone = [&] (float v) { return v >= overDb ? juce::Colour (0xffff3b30) : v >= warnDb ? juce::Colour (0xfff7d23b) : juce::Colour (0xff2fe05a); };
+        constexpr float stepDb = 1.5f;
+        const int n = juce::roundToInt ((hi - lo) / stepDb);
+        const float pitch = r.getHeight() / (float) n;
+        const int lit = juce::jlimit (0, n, (int) std::ceil ((db - lo) / stepDb));
+        const int held = holdDb > lo ? juce::jlimit (0, n - 1, (int) std::ceil ((holdDb - lo) / stepDb) - 1) : -1;
+        if (lit > 0)
         {
-            // dim backing so the zones read even when silent
-            g.setColour (c.withAlpha (0.10f));
-            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (r.getX(), y (b), r.getRight(), y (a)));
-            const auto zt = juce::jmax (top, y (b)), zb = y (a);
-            if (zt < zb)
+            const float top = r.getBottom() - (float) lit * pitch;
+            g.setColour (zone (lo + (float) lit * stepDb - 0.01f).withAlpha (0.10f));
+            g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (r.getX() - 2.0f, top - 2.0f, r.getRight() + 2.0f, r.getBottom() + 1.0f), 2.0f);
+        }
+        for (int k = 0; k < n; ++k)
+        {
+            const auto c = zone (lo + (float) k * stepDb + 0.01f);   // by the segment's lower edge: the one holding the ceiling stays yellow
+            const float y = r.getBottom() - (float) (k + 1) * pitch;
+            const juce::Rectangle<float> seg { r.getX(), y + 0.5f, r.getWidth(), pitch - 1.0f };
+            if (k < lit || k == held)
             {
-                g.setColour (c);
-                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (r.getX(), zt, r.getRight(), zb));
+                const auto core = k == held && k >= lit ? c.brighter (0.7f) : c.brighter (0.15f);
+                juce::ColourGradient grad (c.darker (0.35f), seg.getX(), 0.0f, c.darker (0.35f), seg.getRight(), 0.0f, false);
+                grad.addColour (0.5, core);
+                g.setGradientFill (grad);
             }
+            else
+                g.setColour (c.withAlpha (0.08f));
+            g.fillRect (seg);
         }
     }
 }
@@ -370,38 +426,38 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
         const auto warn = k == 0 ? -12.0f : ceilingDb - 3.0f;
         const auto over = k == 0 ? 0.0f : juce::jmin (0.0f, ceilingDb + 0.05f);
         for (size_t c = 0; c < 2; ++c)
-            zonedBar (g, { x + (float) c * 12.0f, y0, 10.0f, meterH }, db[c], lvLo, lvHi, warn, over);
+            ledBar (g, { x + (float) c * 14.0f, y0, 12.0f, meterH }, db[c], chanHoldDb[k][c], lvLo, lvHi, warn, over);
         // 0 dBFS tick and (OUT) the ceiling
         auto yv = [&] (float d) { return y0 + meterH * (1.0f - juce::jlimit (0.0f, 1.0f, (d - lvLo) / (lvHi - lvLo))); };
         g.setColour (colours::ink.withAlpha (0.6f));
-        g.fillRect (x - 3.0f, std::round (yv (0.0f)), 28.0f, 1.0f);
+        g.fillRect (x - 3.0f, std::round (yv (0.0f)), 32.0f, 1.0f);
         if (k == 1)
         {
             g.setColour (colours::mid);
-            g.fillRect (x - 3.0f, std::round (yv (ceilingDb)), 28.0f, 1.0f);
+            g.fillRect (x - 3.0f, std::round (yv (ceilingDb)), 32.0f, 1.0f);
         }
         // OVER light
         const bool lit = overFrames[k] > 0 || overLatched[k];
-        const juce::Rectangle<float> led { x - 2.0f, area.getY() + 8.0f, 26.0f, 12.0f };
+        const juce::Rectangle<float> led { x - 1.0f, area.getY() + 8.0f, 28.0f, 12.0f };
         g.setColour (lit ? juce::Colour (0xffff3b3f) : juce::Colour (0xff3a1416));
         g.fillRoundedRectangle (led, 2.0f);
         g.setColour (lit ? juce::Colours::white : colours::inkDim.withAlpha (0.6f));
         g.setFont (fonts::legendBold (8.5f));
         g.drawText ("OVER", led, juce::Justification::centred, false);
         // peak hold readout
-        const juce::Rectangle<float> rd { x - 8.0f, area.getY() + 22.0f, 38.0f, 14.0f };
+        const juce::Rectangle<float> rd { x - 6.0f, area.getY() + 22.0f, 38.0f, 14.0f };
         (k == 0 ? inReadout : outReadout) = rd.getUnion (led);
         g.setFont (fonts::mono (10.0f));
         g.setColour (holdDb[k] > over ? juce::Colour (0xffff5a5e) : colours::ink);
         g.drawText (holdDb[k] < -100.0f ? juce::String ("-") : formatDb (holdDb[k]), rd, juce::Justification::centred, false);
-        caption (name, x - 4.0f, y0 + meterH + 4.0f, 30.0f);
+        caption (name, x - 2.0f, y0 + meterH + 4.0f, 30.0f);
         // dB scale: right of IN, left of OUT
         g.setFont (fonts::mono (9.0f));
         for (float d = 0.0f; d >= lvLo; d -= 6.0f)
         {
             const auto yy = yv (d);
             g.setColour (d == 0.0f ? juce::Colour (0xffe5484d).withAlpha (0.9f) : colours::ink.withAlpha (0.5f));
-            const juce::Rectangle<float> lab = k == 0 ? juce::Rectangle<float> (x + 24.0f, yy - 6.0f, 20.0f, 12.0f)
+            const juce::Rectangle<float> lab = k == 0 ? juce::Rectangle<float> (x + 30.0f, yy - 6.0f, 20.0f, 12.0f)
                                                       : juce::Rectangle<float> (x - 24.0f, yy - 6.0f, 20.0f, 12.0f);
             g.drawText (d == 0.0f ? juce::String ("0") : juce::String (d, 0), lab,
                         k == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight, false);
@@ -410,10 +466,10 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
 
     float x = area.getX() + 14.0f;
     levelMeter (x, 0, inDb, "IN");
-    x += 48.0f;
+    x += 54.0f;
 
     // History
-    const juce::Rectangle<float> hist { x, area.getY() + 8.0f, 540.0f, area.getHeight() - 16.0f };
+    const juce::Rectangle<float> hist { x, area.getY() + 8.0f, 532.0f, area.getHeight() - 16.0f };
     paintHistory (g, hist);
     x = hist.getRight() + 18.0f;
 
@@ -474,14 +530,14 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
     const auto lw = ox - 28.0f - lx;
     g.setColour (colours::inkDim);
     g.setFont (fonts::legend (10.0f));
-    drawSpaced (g, radarMode ? "LOUDNESS RADAR  (1 MIN)" : "LOUDNESS", { lx, area.getY() + 8.0f, lw, 14.0f }, juce::Justification::centredLeft, 0.16f);
+    drawSpaced (g, radarMode ? "LOUDNESS RADAR  LU" : "LOUDNESS", { lx, area.getY() + 8.0f, lw, 14.0f }, juce::Justification::centredLeft, 0.16f);
     if (radarMode)
     {
         const auto ti = juce::roundToInt (processor.apvts.getRawParameterValue (ids::target)->load());
         auto tl = loudnessTarget (ti).lufs;
         if (std::isnan (tl))
             tl = processor.apvts.getRawParameterValue (ids::customLufs)->load();
-        paintRadar (g, { lx, area.getY() + 24.0f, lw, area.getHeight() - 64.0f }, std::isinf (tl) ? -14.0f : (float) tl, ! std::isinf (tl));
+        juce::ignoreUnused (tl);   // the radar draws itself (child component)
     }
     else
     {
@@ -545,70 +601,6 @@ void ApexiqEditor::paintMeters (juce::Graphics& g)
 
     // Out
     levelMeter (ox, 1, outDb, "OUT");
-}
-
-void ApexiqEditor::paintRadar (juce::Graphics& g, juce::Rectangle<float> b, float targetLufs, bool hasTarget)
-{
-    // Short-term loudness swept clockwise from 12 o'clock, one turn a minute.
-    // Radius: target on the bright ring, +6 LU at the rim, -24 LU at the centre.
-    // Wedges: green under the target, yellow within 1 LU of it, red over.
-    const auto R = juce::jmin (b.getWidth(), b.getHeight() - 22.0f) * 0.5f - 2.0f;
-    const juce::Point<float> c { b.getX() + b.getWidth() * 0.5f, b.getY() + R + 2.0f };
-    auto rad = [&] (float lufs) { return R * juce::jlimit (0.0f, 1.0f, (lufs - targetLufs + 24.0f) / 30.0f); };
-    g.setColour (juce::Colour (0xff0d0f12));
-    g.fillEllipse (c.x - R, c.y - R, 2.0f * R, 2.0f * R);
-
-    const auto n = (int) radar.size();
-    const auto twoPi = juce::MathConstants<float>::twoPi;
-    for (int i = 0; i < n; ++i)
-    {
-        const auto v = radar[(size_t) i];
-        if (v < -69.0f)
-            continue;
-        const auto age = (float) ((radarPos - 1 - i + n) % n) / (float) n;   // 0 newest .. 1 oldest
-        const auto rel = v - targetLufs;
-        const auto col = rel > 1.0f ? juce::Colour (0xffe5484d) : rel >= -1.0f ? juce::Colour (0xffe8c547) : juce::Colour (0xff6fcf86);
-        const auto a0 = twoPi * (float) i / (float) n, a1 = twoPi * (float) (i + 1) / (float) n;
-        const auto rr = rad (v);
-        juce::Path w;
-        w.startNewSubPath (c);
-        w.lineTo (c.getPointOnCircumference (rr, a0));
-        w.lineTo (c.getPointOnCircumference (rr, a1 + 0.002f));
-        w.closeSubPath();
-        g.setColour (col.withAlpha (0.85f - 0.6f * age));
-        g.fillPath (w);
-    }
-    // rings and labels
-    g.setFont (fonts::mono (9.0f));
-    for (float rel : { -18.0f, -12.0f, -6.0f, 0.0f })
-    {
-        const auto rr = rad (targetLufs + rel);
-        g.setColour (rel == 0.0f ? colours::mid.withAlpha (0.9f) : colours::ink.withAlpha (0.14f));
-        g.drawEllipse (c.x - rr, c.y - rr, 2.0f * rr, 2.0f * rr, rel == 0.0f ? 1.4f : 1.0f);
-        g.setColour (rel == 0.0f ? colours::mid : colours::ink.withAlpha (0.45f));
-        g.drawText (juce::String (targetLufs + rel, 0), juce::Rectangle<float> (c.x + 2.0f, c.y - rr - 1.0f, 30.0f, 11.0f), juce::Justification::centredLeft, false);
-    }
-    g.setColour (colours::ink.withAlpha (0.25f));
-    g.drawEllipse (c.x - R, c.y - R, 2.0f * R, 2.0f * R, 1.0f);
-    // sweep
-    const auto now = twoPi * (float) radarPos / (float) n;
-    g.setColour (juce::Colours::white.withAlpha (0.7f));
-    g.drawLine ({ c, c.getPointOnCircumference (R, now) }, 1.2f);
-    // centre: integrated
-    g.setColour (juce::Colour (0xd90d0f12));
-    g.fillEllipse (c.x - 26.0f, c.y - 16.0f, 52.0f, 32.0f);
-    g.setColour (juce::Colour (0xffe9eef4));
-    g.setFont (fonts::mono (15.0f));
-    g.drawText (lufsText (integrated), juce::Rectangle<float> (c.x - 30.0f, c.y - 13.0f, 60.0f, 16.0f), juce::Justification::centred, false);
-    g.setColour (colours::inkDim);
-    g.setFont (fonts::legend (8.5f));
-    g.drawText ("INTEGRATED", juce::Rectangle<float> (c.x - 30.0f, c.y + 2.0f, 60.0f, 11.0f), juce::Justification::centred, false);
-    // values under the dial
-    g.setFont (fonts::mono (10.5f));
-    g.setColour (colours::ink);
-    const auto line = "S " + lufsText (shortTerm) + "   M " + lufsText (momentary) + "   TP " + (truePeakMax < -100.0f ? juce::String ("-") : formatDb (truePeakMax))
-                      + (hasTarget ? "" : "   (no target: ring = -14)");
-    g.drawFittedText (line, juce::Rectangle<float> (b.getX(), c.y + R + 4.0f, b.getWidth(), 14.0f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
 }
 
 void ApexiqEditor::paintHistory (juce::Graphics& g, juce::Rectangle<float> b)

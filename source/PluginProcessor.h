@@ -5,6 +5,7 @@
 #include "dsp/LatencyDelay.h"
 #include "dsp/LimiterEngine.h"
 #include "dsp/Loudness.h"
+#include "dsp/LoudnessHistory.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
@@ -76,7 +77,8 @@ public:
 
     /** The output's loudness (what leaves the plugin). */
     const dsp::LoudnessMeter& loudness() const noexcept { return outputLoudness; }
-    void resetLoudness() noexcept { outputLoudness.requestReset(); }
+    void resetLoudness() noexcept { outputLoudness.requestReset(); loudnessHistory.clear(); }
+    const dsp::LoudnessHistory& history() const noexcept { return loudnessHistory; }
     /** dB the bypassed (dry) signal is turned by when Match is on. */
     float matchGainDb() const noexcept { return matchDb.load(); }
 
@@ -108,6 +110,9 @@ private:
     dsp::LatencyDelay oversampledPad; // oversampled rate: pads the filters' fractional latency
     dsp::LimiterEngine engine;
     dsp::LoudnessMeter outputLoudness, inputLoudness;
+    dsp::LoudnessHistory loudnessHistory;   // output short-term, 10 a second (the radar)
+    int historyStepLeft = 0, historyStep = 4800;
+    void pushLoudness (int numSamples) noexcept;
     dsp::Dither dither;
     bool suspended = false;
     double currentSampleRate = 48000.0;
