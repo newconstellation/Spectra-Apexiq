@@ -69,8 +69,8 @@ after the listening round.
   down-sampling filter (so the filter cannot lift the peaks again). Look-ahead
   0.5..5 ms, default 4 (the latency stays at 5 ms whatever the setting),
   with a bell-shaped (three running averages) gain ramp across it and a 15..5 ms hold before release;
-  knee 0..6 dB; Sample or True-peak detection (4x interpolation, the same as
-  the meter). Auto release is two-stage: a slow floor follows the sustained
+  knee 0..6 dB; Sample or True-peak detection (8x interpolation, 24 taps per phase, the
+  same as the meter, plus a 0.1 dB margin in the limiter). Auto release is two-stage: a slow floor follows the sustained
   reduction (400..150 ms with Character) and only the transient excess above
   it releases fast (40..10 ms). Manual sets one time for both.
 - **Transient guard**: the TRANSMORPHIQ differential-envelope detector. On a
@@ -90,8 +90,8 @@ after the listening round.
 
 | | 1x | 4x | 8x |
 |---|---|---|---|
-| CPU, one core | 2.4 % | 9.3 % | 18.9 % |
-| Latency at 48 kHz | 246 samples | 305 | 310 |
+| CPU, one core | 3.1 % | 11 % | 16 % |
+| Latency at 48 kHz | 254 samples | 313 | 318 |
 
 THD of a 60 Hz sine pushed over the ceiling, defaults: v0.0.1 6.6 % (+3 dB),
 20 % (+6), 35 % (+10); v0.0.2 0.08 %, 0.09 %, 0.11 %.
@@ -131,6 +131,12 @@ What made v0.0.6 crunchy, and what changed:
    modulation. It now acts only when the mix goes over, on the band that
    causes it, and its detectors no longer ripple with low notes.
 4. **True-peak gain ramp** was triangular (kinked); now a smooth bell.
+5. **True peaks got past the ceiling** (found by the independent audit):
+   the 4x / 8-tap true-peak estimator read 2-4 dB low at 18-20 kHz, so bright
+   material reached -0.47 dBTP against a -1.0 ceiling (by 8x FFT
+   interpolation), and the meter, sharing the estimator, hid it. Now 8x with
+   24 taps per phase (within 0.1 dB to 20 kHz) and a 0.1 dB margin: -1.04 to
+   -1.10 dBTP on the references. Costs 8 samples of latency.
 
 Checked and fine as it was: oversampling filters (linear-phase FIR; 1x to
 8x measure the same on these references), the final safety clip (never

@@ -194,6 +194,11 @@ public:
     /** Release hold: the reduction is held this long past the window before it
         releases, so it does not ripple between the peaks of low notes. */
     static constexpr double maxHoldMs = 20.0;
+    /** In True-peak mode the detector's estimate is raised by 0.1 dB: the
+        gain moving inside the look-ahead makes inter-sample peaks the
+        detector never saw (measured up to 0.06 dB over by 8x FFT
+        interpolation on bright, heavily limited material). */
+    static inline const double truePeakMargin = std::pow (10.0, 0.1 / 20.0);
 
     /** Samples (at the processing rate) the audio is delayed by. A whole
         number of base-rate samples. */
@@ -300,7 +305,7 @@ public:
                                     : plainDelay[(size_t) plainPos];
 
         // 1. required gain, held at its minimum over the window (monotonic queue)
-        const auto need = enabled ? requiredGain (level) : 1.0;
+        const auto need = enabled ? requiredGain (level * (truePeak ? truePeakMargin : 1.0)) : 1.0;
         const auto cap = (int) held.size();
         while (head != tail && held[(size_t) ((tail - 1 + cap) % cap)].gain >= need)
             tail = (tail - 1 + cap) % cap;
