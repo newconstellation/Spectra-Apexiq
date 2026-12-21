@@ -136,7 +136,7 @@ void ApexiqProcessor::updateFromParameters() noexcept
 
     s.clipOn = on (ids::clipOn);
     s.clipDriveDb = value (ids::clipDrive);
-    s.clipKnee = value (ids::clipKnee) / 100.0;
+    s.clipKnee = 1.0 - std::pow (10.0, -value (ids::clipKnee) / 20.0);   // dB -> fraction of the threshold
     s.clipShape = static_cast<dsp::Clipper::Shape> (juce::jlimit (0, 2, choice (ids::clipShape)));
 
     s.multibandOn = on (ids::mbOn);
@@ -163,7 +163,7 @@ void ApexiqProcessor::updateFromParameters() noexcept
 
     s.midSide = choice (ids::processing) == 1;
     s.link = value (ids::link) / 100.0;
-    s.sideDepth = value (ids::sideDepth) / 100.0;
+    s.sideOffsetDb = value (ids::sideOffset);
     engine.setSettings (s);
 
     const auto d = choice (ids::dither);

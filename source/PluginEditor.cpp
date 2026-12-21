@@ -96,7 +96,7 @@ ApexiqEditor::ApexiqEditor (ApexiqProcessor& p)
     groups.push_back ({ "Stereo", { 890, row2, 276, 120 } });
     addSwitch (ids::processing, { "Stereo", "Mid/Side" }, 70, { 900, row2 + 30 });
     addKnob (ids::link, "Link", 40, { 1036, row2 + 22 }, R::unipolar);
-    addKnob (ids::sideDepth, "Side depth", 40, { 1094, row2 + 22 }, R::unipolar);
+    addKnob (ids::sideOffset, "Side offset", 40, { 1094, row2 + 22 }, R::bipolar).setTooltip ("Mid/Side only. 0 dB: the Side is limited like the Mid. Positive: the Side counts as that many dB quieter, so it takes less of the multiband reduction and the width holds.");
 
     groups.push_back ({ "Delivery", { 890, row2 + 128, 276, 152 } });
     addSwitch (ids::target, { "Strm", "Apple", "Bcast", "Club", "Cust", "Off" }, 44, { 900, row2 + 158 });
@@ -163,8 +163,36 @@ Switch& ApexiqEditor::addSwitch (const char* id, juce::StringArray labels, int b
     return ref;
 }
 
+void ApexiqEditor::updateEnabled()
+{
+    const auto raw = [this] (const char* id) { return processor.apvts.getRawParameterValue (id)->load(); };
+    const auto on = [&] (const char* id) { return raw (id) > 0.5f; };
+    const bool colour = on (ids::colourOn), shaped = colour && raw (ids::colourTone) > 0.5f;
+    const bool mb = on (ids::mbOn), tp = on (ids::tpOn), guard = on (ids::guardOn), clip = on (ids::clipOn);
+    const std::vector<std::pair<juce::String, bool>> rules {
+        { ids::colourTone, colour }, { ids::colourAutoGain, shaped }, { ids::colourDrive, shaped }, { ids::colourAsym, shaped },
+        { ids::clipDrive, clip }, { ids::clipShape, clip }, { ids::clipKnee, clip && (int) raw (ids::clipShape) != 1 },
+        { ids::guardAmount, guard }, { ids::guardSens, guard }, { ids::guardHold, guard }, { ids::guardFocus, guard },
+        { ids::mbDepth, mb }, { ids::mbThreshold, mb }, { ids::mbX1, mb }, { ids::mbX2, mb }, { ids::mbX3, mb }, { ids::mbLink, mb },
+        { ids::mbAmount0, mb }, { ids::mbAmount1, mb }, { ids::mbAmount2, mb }, { ids::mbAmount3, mb },
+        { ids::lookahead, tp }, { ids::tpKnee, tp }, { ids::tpRelMode, tp }, { ids::tpDetect, tp },
+        { ids::tpRelease, tp && (int) raw (ids::tpRelMode) == 1 },
+        { ids::sideOffset, (int) raw (ids::processing) == 1 },
+        { ids::customLufs, (int) raw (ids::target) == 4 },
+        { ids::noiseShape, (int) raw (ids::dither) != 0 },
+    };
+    for (const auto& [id, enabled] : rules)
+        for (auto& p : placed)
+            if (p.paramId == id && p.component->isEnabled() != enabled)
+            {
+                p.component->setEnabled (enabled);
+                p.component->repaint();
+            }
+}
+
 void ApexiqEditor::timerCallback()
 {
+    updateEnabled();
     const auto m = processor.takeMeters();
     {
         std::array<ApexiqProcessor::HistoryPoint, 256> fresh;

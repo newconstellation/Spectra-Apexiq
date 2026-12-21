@@ -33,6 +33,8 @@ public:
 
 private:
     void timerCallback() override;
+    /** Greys out the controls that do nothing in the current setup. */
+    void updateEnabled();
 
     struct Group { juce::String title; juce::Rectangle<int> area; bool copper = false; };
 

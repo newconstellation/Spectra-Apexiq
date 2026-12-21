@@ -60,7 +60,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     AudioProcessorValueTreeState::ParameterLayout layout;
 
     {
-        auto g = std::make_unique<AudioProcessorParameterGroup> ("front", "Front", " | ");
+        auto g = std::make_unique<AudioProcessorParameterGroup> ("front", "Drive", " | ");
         // Continuous so 0 is exact.
         g->addChild (fl (ids::inputGain, "Input", NormalisableRange<float> (-12.0f, 12.0f), 0.0f, signedDb()));
         g->addChild (fl (ids::gain, "Gain", NormalisableRange<float> (0.0f, 30.0f), 0.0f, signedDb()));
@@ -88,16 +88,16 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         auto g = std::make_unique<AudioProcessorParameterGroup> ("clip", "Clipper", " | ");
         g->addChild (on (ids::clipOn, "Clipper On", true));
         g->addChild (fl (ids::clipDrive, "Clip Drive", NormalisableRange<float> (0.0f, 12.0f), 1.0f, db()));
-        g->addChild (fl (ids::clipKnee, "Clip Knee", NormalisableRange<float> (0.0f, 100.0f), 60.0f,
-                         withText ("% soft", [] (float v) { return String (roundToInt (v)); })));
+        // How far under the clip threshold the round-off starts (dB).
+        g->addChild (fl (ids::clipKnee, "Clip Knee", NormalisableRange<float> (0.5f, 6.0f), 3.0f, db()));
         g->addChild (ch (ids::clipShape, "Clip Shape", { "Smooth", "Hard", "Warm" }, 0));
         layout.add (std::move (g));
     }
     {
         auto g = std::make_unique<AudioProcessorParameterGroup> ("mb", "Multiband", " | ");
         g->addChild (on (ids::mbOn, "Multiband On", true));
-        g->addChild (fl (ids::mbDepth, "Multiband Depth", NormalisableRange<float> (0.0f, 100.0f), 60.0f, percent()));
-        g->addChild (fl (ids::mbThreshold, "Multiband Threshold", NormalisableRange<float> (-12.0f, 0.0f), -4.0f, signedDb()));
+        g->addChild (fl (ids::mbDepth, "Multiband Depth", NormalisableRange<float> (0.0f, 100.0f), 50.0f, percent()));
+        g->addChild (fl (ids::mbThreshold, "Multiband Threshold", NormalisableRange<float> (-12.0f, 0.0f), 0.0f, signedDb()));
         g->addChild (fl (ids::mbX1, "Crossover Low", skewed (40.0f, 400.0f, 120.0f), 120.0f, hz()));
         g->addChild (fl (ids::mbX2, "Crossover Mid", skewed (300.0f, 3000.0f, 1000.0f), 1000.0f, hz()));
         g->addChild (fl (ids::mbX3, "Crossover High", skewed (2000.0f, 14000.0f, 6000.0f), 6000.0f, hz()));
@@ -134,7 +134,9 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         auto g = std::make_unique<AudioProcessorParameterGroup> ("st", "Stereo", " | ");
         g->addChild (ch (ids::processing, "Processing", { "Stereo", "Mid/Side" }, 0));
         g->addChild (fl (ids::link, "Stereo Link", NormalisableRange<float> (0.0f, 100.0f), 100.0f, percent()));
-        g->addChild (fl (ids::sideDepth, "Side Depth", NormalisableRange<float> (0.0f, 100.0f), 100.0f, percent()));
+        // Mid/Side only. 0 = Side treated like Mid; + = the Side is weighed
+        // that many dB quieter (takes less of the multiband reduction, keeps width).
+        g->addChild (fl (ids::sideOffset, "Side Offset", NormalisableRange<float> (-12.0f, 12.0f), 0.0f, signedDb()));
         layout.add (std::move (g));
     }
     {

@@ -528,7 +528,7 @@ void Switch::paint (juce::Graphics& g)
     if (hidden)
         return;
     juce::Graphics::ScopedSaveState save (g);
-    if (dimmed)
+    if (dimmed || ! isEnabled())
         g.setOpacity (0.35f);
     const auto sel = selected();
     const auto textSize = style == Style::edit ? 10.0f : 11.0f;
