@@ -8,22 +8,25 @@
 namespace apx::dsp
 {
 
-/** Estimates the true (inter-sample) peak of a signal: 4x polyphase
-    interpolation with a 32-tap Kaiser-windowed sinc (8 taps per phase), as
-    ITU-R BS.1770-4 Annex 2 suggests. Returns the largest magnitude of the
-    sample and the three points between it and the previous one, `delay`
+/** Estimates the true (inter-sample) peak of a signal: 8x polyphase
+    interpolation with a 192-tap Kaiser-windowed sinc (24 taps per phase).
+    BS.1770-4's suggested 4x / 8-tap filter reads up to 2-4 dB low at
+    18-20 kHz, which let the limiter's output reach -0.5 dBTP against a
+    -1.0 ceiling on bright material (v0.0.7 audit); this one stays within
+    about 0.1 dB to 20 kHz at 48 kHz. Returns the largest magnitude of the
+    sample and the seven points between it and the previous one, `delay`
     samples late. One channel. */
 class TruePeakDetector
 {
 public:
-    static constexpr int taps = 8, phases = 4;
+    static constexpr int taps = 24, phases = 8;
     static constexpr int delay = taps / 2;
 
     TruePeakDetector() noexcept
     {
-        // h[n], n = 0..31 at 4x: sinc((n - 16) / 4), so phase 0 passes input samples unchanged.
+        // h[n] at 8x: sinc((n - length/2) / 8), so phase 0 passes input samples unchanged.
         constexpr int length = taps * phases;
-        const double beta = 6.0;
+        const double beta = 8.0;
         auto bessel = [] (double x)
         {
             double sum = 1.0, term = 1.0;
@@ -38,8 +41,8 @@ public:
         for (int p = 0; p < phases; ++p)
             for (int t = 0; t < taps; ++t)
             {
-                const int n = t * phases + p;                // tap index at the 4x rate
-                const double centre = length / 2.0;               // phase 0, tap 4 = an input sample
+                const int n = t * phases + p;                // tap index at the 8x rate
+                const double centre = length / 2.0;               // phase 0, tap taps/2 = an input sample
                 const double x = (n - centre) / phases;
                 const double sinc = std::abs (x) < 1e-12 ? 1.0 : std::sin (std::numbers::pi * x) / (std::numbers::pi * x);
                 const double r = (n - centre) / (length / 2.0);
@@ -52,14 +55,20 @@ public:
 
     double process (double x) noexcept
     {
+        // The history is kept twice over (pos and pos + taps), so each
+        // phase reads one contiguous run, newest first, with no wrap.
+        pos = (pos + taps - 1) % taps;
         history[(size_t) pos] = x;
-        pos = (pos + 1) % taps;
-        double peak = 0.0;
-        for (int p = 0; p < phases; ++p)
+        history[(size_t) (pos + taps)] = x;
+        const double* h = history.data() + pos;
+        // Phase 0 is the input itself, delayed (a centred sinc tap of 1).
+        double peak = std::abs (h[delay]);
+        for (int p = 1; p < phases; ++p)
         {
+            const auto& c = coefficients[(size_t) p];
             double y = 0.0;
             for (int t = 0; t < taps; ++t)
-                y += coefficients[(size_t) p][(size_t) t] * history[(size_t) ((pos + taps - 1 - t) % taps)];
+                y += c[(size_t) t] * h[t];
             peak = std::max (peak, std::abs (y));
         }
         return peak;
@@ -67,7 +76,7 @@ public:
 
 private:
     std::array<std::array<double, taps>, phases> coefficients {};
-    std::array<double, taps> history {};
+    std::array<double, 2 * taps> history {};
     int pos = 0;
 };
 

@@ -599,3 +599,23 @@ TEST (Clipper, KneeIsSmoothAndNeverPassesTheThreshold)
         }
     }
 }
+
+TEST (TruePeakDetector, ReadsHighFrequencyPeaksToWithinATenthOfADecibel)
+{
+    // v0.0.7 audit: the 4x / 8-tap estimator read up to 2-4 dB low at
+    // 18-20 kHz, so the limiter let true peaks past the ceiling. Sines whose
+    // peaks fall between the samples, at the worst phases.
+    for (const double f : { 10000.0, 15000.0, 18000.0, 20000.0 })
+        for (const double phase : { 0.0, 0.3, 0.5, 0.77 })
+        {
+            TruePeakDetector d;
+            double peak = 0.0;
+            for (int i = 0; i < 4800; ++i)
+            {
+                const auto v = d.process (std::sin (2.0 * std::numbers::pi * f * i / fs + phase));
+                if (i > 200)
+                    peak = std::max (peak, v);
+            }
+            EXPECT_NEAR (db (peak), 0.0, 0.12) << f << " Hz, phase " << phase;
+        }
+}
